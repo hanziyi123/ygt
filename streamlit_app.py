@@ -22,16 +22,45 @@ with open(ROOT / ".streamlit" / "style.css", encoding="utf-8") as f:
 
 st.markdown(
     """
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
-      <div style="width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#eaf2ff,#d8eaff);display:flex;align-items:center;justify-content:center;font-size:22px">🧭</div>
-      <div>
-        <div style="font-size:24px;font-weight:750;color:#223044">因果图流程化操作台</div>
+    <div style="display:flex;align-items:center;gap:14px;padding:18px 22px;background:#ffffff;border:1px solid #e5eaf2;border-radius:16px;box-shadow:0 8px 24px rgba(25,38,55,.06)">
+      <div style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#eaf2ff,#d9ecff);display:flex;align-items:center;justify-content:center;font-size:24px">🧭</div>
+      <div style="flex:1">
+        <div style="font-size:24px;font-weight:750;color:#223044;line-height:1.25">因果图流程化操作台</div>
         <div style="font-size:13px;color:#68758a">上传数据 → 建立工艺先验 → 因果图构建 → 工艺评审 → 校验锁定 → 导出 → 训练反馈</div>
+      </div>
+      <div style="display:flex;gap:10px">
+        <div style="padding:8px 12px;border-radius:10px;background:#f4f8ff;color:#35619e;font-size:12px;font-weight:650">当前版本 v0.3</div>
+        <div style="padding:8px 12px;border-radius:10px;background:#f0fbf6;color:#20815b;font-size:12px;font-weight:650">流程可追溯</div>
       </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
+
+st.markdown(
+    """
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 20px">
+      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
+        <div style="color:#68758a;font-size:12px">当前步骤</div>
+        <div style="color:#223044;font-size:20px;font-weight:750;margin-top:3px">第 {step} / 7 步</div>
+      </div>
+      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
+        <div style="color:#68758a;font-size:12px">数据状态</div>
+        <div style="color:#24a06b;font-size:20px;font-weight:750;margin-top:3px">待上传</div>
+      </div>
+      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
+        <div style="color:#68758a;font-size:12px">图版本</div>
+        <div style="color:#223044;font-size:20px;font-weight:750;margin-top:3px">未生成</div>
+      </div>
+      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
+        <div style="color:#68758a;font-size:12px">校验状态</div>
+        <div style="color:#d98a1c;font-size:20px;font-weight:750;margin-top:3px">待校验</div>
+      </div>
+    </div>
+    """.replace("{step}", str(st.session_state.get("step", 1))),
+    unsafe_allow_html=True,
+)
+
 
 STEPS = ["① 数据准备", "② 工艺先验", "③ 因果图构建", "④ 工艺评审", "⑤ 校验锁定", "⑥ 模型导出", "⑦ 训练反馈"]
 STATUSES = ["已确认", "待补充数据", "观察", "剔除", "控制边", "下游边", "专家覆盖"]
