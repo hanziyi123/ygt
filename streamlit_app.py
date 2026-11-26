@@ -21,53 +21,69 @@ st.set_page_config(page_title="因果图流程化操作台", page_icon="🧭", l
 with open(ROOT / ".streamlit" / "style.css", encoding="utf-8") as f:
     st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
+# Top hero: title + search-like action + version chips
 st.markdown(
     """
-    <div style="display:flex;align-items:center;gap:14px;padding:18px 22px;background:#ffffff;border:1px solid #e5eaf2;border-radius:16px;box-shadow:0 8px 24px rgba(25,38,55,.06)">
-      <div style="width:48px;height:48px;border-radius:14px;background:linear-gradient(135deg,#eaf2ff,#d9ecff);display:flex;align-items:center;justify-content:center;font-size:24px">🧭</div>
-      <div style="flex:1">
-        <div style="font-size:24px;font-weight:750;color:#223044;line-height:1.25">因果图流程化操作台</div>
-        <div style="font-size:13px;color:#68758a">上传数据 → 建立工艺先验 → 因果图构建 → 工艺评审 → 校验锁定 → 导出 → 训练反馈</div>
+    <div style='background:#ffffff;border:1px solid #e3e9f2;border-radius:18px;padding:18px 22px;box-shadow:0 10px 28px rgba(25,38,55,.07)'>
+      <div style='display:flex;align-items:center;justify-content:space-between;gap:16px'>
+        <div style='display:flex;align-items:center;gap:12px'>
+          <div style='width:44px;height:44px;border-radius:14px;background:#e8f2ff;color:#2b63d6;display:flex;align-items:center;justify-content:center;font-size:22px'>🧭</div>
+          <div>
+            <div style='font-size:24px;font-weight:800;color:#223044'>因果图流程化操作台</div>
+            <div style='font-size:12px;color:#68758a;margin-top:2px'>工艺先验 · 数据证据 · 人工评审 · 版本导出</div>
+          </div>
+        </div>
+        <div style='display:flex;gap:8px;align-items:center'>
+          <div style='padding:8px 12px;border-radius:999px;background:#f1f6ff;color:#2b63d6;font-size:12px;font-weight:700'>v0.4</div>
+          <div style='padding:8px 12px;border-radius:999px;background:#eff8f4;color:#20815b;font-size:12px;font-weight:700'>可追溯</div>
+        </div>
       </div>
-      <div style="display:flex;gap:10px">
-        <div style="padding:8px 12px;border-radius:10px;background:#f4f8ff;color:#35619e;font-size:12px;font-weight:650">当前版本 v0.3</div>
-        <div style="padding:8px 12px;border-radius:10px;background:#f0fbf6;color:#20815b;font-size:12px;font-weight:650">流程可追溯</div>
+      <div style='display:flex;gap:10px;margin-top:16px;flex-wrap:wrap'>
+        <div style='padding:7px 12px;border-radius:999px;background:#f8fafc;border:1px solid #e3e9f2;color:#56677d;font-size:12px'>#F6F8FC</div>
+        <div style='padding:7px 12px;border-radius:999px;background:#eaf4ff;border:1px solid #cde3ff;color:#2b63d6;font-size:12px'>#3B82F6</div>
+        <div style='padding:7px 12px;border-radius:999px;background:#eefaf4;border:1px solid #cdeadd;color:#20815b;font-size:12px'>#24A06B</div>
+        <div style='padding:7px 12px;border-radius:999px;background:#fff7ed;border:1px solid #ffe1bd;color:#a05b00;font-size:12px'>#D98A1C</div>
       </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
+# Dashboard metric cards
+step_no = st.session_state.get("step", 1)
 st.markdown(
-    """
-    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 20px">
-      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
-        <div style="color:#68758a;font-size:12px">当前步骤</div>
-        <div style="color:#223044;font-size:20px;font-weight:750;margin-top:3px">第 {step} / 7 步</div>
+    f"""
+    <div style='display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:18px 0'>
+      <div style='background:#fff;border:1px solid #e3e9f2;border-radius:16px;padding:16px'>
+        <div style='display:flex;justify-content:space-between;align-items:center'><span style='font-size:12px;color:#68758a'>当前流程</span><span style='font-size:11px;color:#2b63d6'>STEP</span></div>
+        <div style='font-size:22px;font-weight:800;color:#223044;margin-top:6px'>{step_no} / 7</div>
+        <div style='font-size:12px;color:#68758a;margin-top:4px'>{st.session_state.get("step_name", "数据准备")}</div>
       </div>
-      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
-        <div style="color:#68758a;font-size:12px">数据状态</div>
-        <div style="color:#24a06b;font-size:20px;font-weight:750;margin-top:3px">待上传</div>
+      <div style='background:#fff;border:1px solid #e3e9f2;border-radius:16px;padding:16px'>
+        <div style='display:flex;justify-content:space-between;align-items:center'><span style='font-size:12px;color:#68758a'>数据状态</span><span style='font-size:11px;color:#24a06b'>DATA</span></div>
+        <div style='font-size:22px;font-weight:800;color:#223044;margin-top:6px'>{'已上传' if st.session_state.get('data_df') is not None else '待上传'}</div>
+        <div style='font-size:12px;color:#68758a;margin-top:4px'>{st.session_state.get('data_file_name', '尚未选择文件')}</div>
       </div>
-      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
-        <div style="color:#68758a;font-size:12px">图版本</div>
-        <div style="color:#223044;font-size:20px;font-weight:750;margin-top:3px">未生成</div>
+      <div style='background:#fff;border:1px solid #e3e9f2;border-radius:16px;padding:16px'>
+        <div style='display:flex;justify-content:space-between;align-items:center'><span style='font-size:12px;color:#68758a'>候选边</span><span style='font-size:11px;color:#2b63d6'>EDGES</span></div>
+        <div style='font-size:22px;font-weight:800;color:#223044;margin-top:6px'>{0 if st.session_state.get('edges') is None else len(st.session_state['edges'])}</div>
+        <div style='font-size:12px;color:#68758a;margin-top:4px'>{st.session_state.get('build_method', '未构建')}</div>
       </div>
-      <div style="background:#fff;border:1px solid #e5eaf2;border-radius:14px;padding:14px 16px">
-        <div style="color:#68758a;font-size:12px">校验状态</div>
-        <div style="color:#d98a1c;font-size:20px;font-weight:750;margin-top:3px">待校验</div>
+      <div style='background:#fff;border:1px solid #e3e9f2;border-radius:16px;padding:16px'>
+        <div style='display:flex;justify-content:space-between;align-items:center'><span style='font-size:12px;color:#68758a'>校验状态</span><span style='font-size:11px;color:#d98a1c'>CHECK</span></div>
+        <div style='font-size:22px;font-weight:800;color:#223044;margin-top:6px'>{'通过' if st.session_state.get('validation') == [] else '待校验'}</div>
+        <div style='font-size:12px;color:#68758a;margin-top:4px'>{'无异常' if st.session_state.get('validation') == [] else '未锁定'}</div>
       </div>
     </div>
-    """.replace("{step}", str(st.session_state.get("step", 1))),
+    """,
     unsafe_allow_html=True,
 )
-
-
 STEPS = ["① 数据准备", "② 工艺先验", "③ 因果图构建", "④ 工艺评审", "⑤ 校验锁定", "⑥ 模型导出", "⑦ 训练反馈"]
 STATUSES = ["已确认", "待补充数据", "观察", "剔除", "控制边", "下游边", "专家覆盖"]
 
 if "step" not in st.session_state:
     st.session_state.step = 1
+    st.session_state.step_name = "数据准备"
 if "data_df" not in st.session_state:
     st.session_state.data_df = None
 if "points" not in st.session_state:
@@ -82,16 +98,27 @@ if "versions" not in st.session_state:
 
 def go(step):
     st.session_state.step = step
+    st.session_state.step_name = STEPS[step-1].split(" ", 1)[-1]
     st.rerun()
 
 
-st.divider()
+st.markdown(
+    """
+    <div style='background:#fff;border:1px solid #e3e9f2;border-radius:16px;padding:8px;display:flex;gap:8px;overflow-x:auto;margin-bottom:18px'>
+      <div style='padding:10px 14px;border-radius:12px;background:#eff6ff;color:#2b63d6;font-weight:750;font-size:13px'>工作流</div>
+      <div style='padding:10px 14px;color:#56677d;font-size:13px'>数据</div>
+      <div style='padding:10px 14px;color:#56677d;font-size:13px'>工艺</div>
+      <div style='padding:10px 14px;color:#56677d;font-size:13px'>因果图</div>
+      <div style='padding:10px 14px;color:#56677d;font-size:13px'>评审</div>
+      <div style='padding:10px 14px;color:#56677d;font-size:13px'>模型</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 cols = st.columns(7)
 for i, name in enumerate(STEPS, 1):
     with cols[i-1]:
-        st.button(name, use_container_width=True, on_click=go, args=(i,), type="primary" if st.session_state.step == i else "secondary")
-
-st.divider()
+        st.button(name.replace("① ", "").replace("② ", "").replace("③ ", "").replace("④ ", "").replace("⑤ ", "").replace("⑥ ", "").replace("⑦ ", ""), use_container_width=True, on_click=go, args=(i,), type="primary" if st.session_state.step == i else "secondary")
 step = st.session_state.step
 
 if step == 1:
