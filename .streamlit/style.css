@@ -1,0 +1,70 @@
+<style>
+:root {
+  --app-bg: #f6f8fb;
+  --panel-bg: #ffffff;
+  --panel-border: #e5eaf2;
+  --text-main: #223044;
+  --text-muted: #68758a;
+  --primary: #3878e3;
+  --primary-soft: #eaf2ff;
+  --success: #24a06b;
+  --warning: #d98a1c;
+  --danger: #d94848;
+}
+.stApp { background: linear-gradient(180deg, #f8fbff 0%, #f6f8fb 45%, #f3f6fa 100%); }
+.block-container { padding-top: 1.35rem; padding-bottom: 2.2rem; max-width: 1380px; }
+h1 { color: #223044; font-weight: 700; letter-spacing: -.02em; }
+h2, h3, h4 { color: #26374d; font-weight: 650; }
+.stCaption, p { color: #68758a; }
+.stButton > button {
+  border-radius: 10px;
+  border: 1px solid #dce5f2;
+  color: #3c4f68;
+  background: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(30,45,70,.04);
+  transition: all .18s ease;
+}
+.stButton > button:hover { border-color: #b8cbeb; background: #f7faff; color: #27518f; }
+.stButton > button[kind="primary"] {
+  background: linear-gradient(135deg, #4a86e8, #3878e3);
+  border: 0;
+  color: white;
+}
+[data-testid="stSidebar"] { border-right: 1px solid #e5eaf2; }
+div[data-testid="stMetric"] {
+  background: #fff; border: 1px solid #e5eaf2; border-radius: 12px; padding: 12px 14px;
+}
+div[data-testid="stMetricValue"] { color: #3878e3; font-weight: 700; }
+.stForm, .stForm > div {
+  border-radius: 12px;
+}
+section[data-testid="stFileUploadDropzone"] {
+  border-radius: 12px; border: 1px dashed #c9d6e8; background: #fbfdff;
+}
+section[data-testid="stFileUploadDropzone"]:hover { border-color: #77a4e8; }
+div[data-testid="stExpander"] {
+  border: 1px solid #e5eaf2; border-radius: 10px; background: #fff;
+}
+.streamlit-expanderHeader {
+  background: #fff; border-radius: 10px;
+}
+div[data-testid="stDataFrame"] {
+  border: 1px solid #e5eaf2; border-radius: 10px; overflow: hidden;
+}
+.stTabs [data-baseweb="tab-list"] { gap: 8px; border-bottom: 1px solid #e5eaf2; }
+.stTabs [data-baseweb="tab"] {
+  border-radius: 8px 8px 0 0; color: #68758a; background: #fff; padding: 8px 14px;
+}
+.stTabs [aria-selected="true"] { color: #27518f; background: #eaf2ff; }
+.stAlert { border-radius: 10px; }
+.stTextInput input, .stTextArea textarea, .stSelectbox div, .stNumberInput input {
+  border-radius: 9px !important; border-color: #d8e1ef !important;
+}
+/* Cards for markdown blocks */
+div[data-testid="stMarkdownContainer"] .workflow-card {
+  background: #fff; border: 1px solid #e5eaf2; border-radius: 10px; padding: 12px;
+}
+/* Hide Streamlit menu/deploy controls in embedded work console */
+#MainMenu, footer, .stDeployButton { visibility: hidden; height: 0; }
+</style>

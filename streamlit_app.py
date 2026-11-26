@@ -16,8 +16,22 @@ RUNS.mkdir(exist_ok=True, parents=True)
 UPLOAD_DIR.mkdir(exist_ok=True, parents=True)
 
 st.set_page_config(page_title="因果图流程化操作台", page_icon="🧭", layout="wide")
-st.title("因果图流程化操作台")
-st.caption("上传数据 → 建立工艺先验 → 因果图构建 → 工艺评审 → 校验锁定 → 导出 → 训练反馈")
+
+with open(ROOT / ".streamlit" / "style.css", encoding="utf-8") as f:
+    st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+
+st.markdown(
+    """
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
+      <div style="width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#eaf2ff,#d8eaff);display:flex;align-items:center;justify-content:center;font-size:22px">🧭</div>
+      <div>
+        <div style="font-size:24px;font-weight:750;color:#223044">因果图流程化操作台</div>
+        <div style="font-size:13px;color:#68758a">上传数据 → 建立工艺先验 → 因果图构建 → 工艺评审 → 校验锁定 → 导出 → 训练反馈</div>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 STEPS = ["① 数据准备", "② 工艺先验", "③ 因果图构建", "④ 工艺评审", "⑤ 校验锁定", "⑥ 模型导出", "⑦ 训练反馈"]
 STATUSES = ["已确认", "待补充数据", "观察", "剔除", "控制边", "下游边", "专家覆盖"]
