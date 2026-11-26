@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """LIC1019B/通用因果图流程化操作台：引导式上传、评审、建模、导出。"""
 from __future__ import annotations
 
@@ -57,10 +57,10 @@ if step == 1:
     with st.form("upload_form", clear_on_submit=False):
         st.markdown("##### 1. 上传过程数据")
         st.caption("支持 CSV / Parquet。若为 Excel，请先另存为 CSV。")
-        data_file = st.file_uploader("选择数据文件", type=["csv", "parquet"], accept_multiple_files=False)
+        data_file = st.file_uploader("选择数据文件", accept_multiple_files=False)
         st.markdown("##### 2. 上传点位表")
         st.caption("建议列：位号、中文名称、单位、设备、工艺角色、允许滞后区间。")
-        point_file = st.file_uploader("选择点位表", type=["csv"], accept_multiple_files=False)
+        point_file = st.file_uploader("选择点位表", accept_multiple_files=False)
         st.markdown("##### 3. 上传工艺资料")
         st.caption("P&ID / DCS 截图 / 控制组态 / 点位说明等，支持多个文件。")
         process_files = st.file_uploader("选择工艺资料", accept_multiple_files=True)
