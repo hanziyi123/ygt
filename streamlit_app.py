@@ -41,13 +41,17 @@ def go(step):
     st.rerun()
 
 
-st.divider()
-cols = st.columns(7)
-for i, name in enumerate(STEPS, 1):
-    with cols[i-1]:
+with st.sidebar:
+    st.markdown("### 流程导航")
+    st.caption("按步骤推进，点击可跳转")
+    for i, name in enumerate(STEPS, 1):
         st.button(name, use_container_width=True, on_click=go, args=(i,), type="primary" if st.session_state.step == i else "secondary")
+    st.divider()
+    st.markdown("### 当前状态")
+    st.write(f"当前步骤：{STEPS[st.session_state.step-1]}")
+    st.write("数据：已上传" if st.session_state.data_df is not None else "数据：未上传")
+    st.write("图：已生成" if st.session_state.edges is not None else "图：未生成")
 
-st.divider()
 step = st.session_state.step
 
 if step == 1:
