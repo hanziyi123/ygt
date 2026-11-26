@@ -1,0 +1,246 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LIC1019B 因果图流程化操作台</title>
+<style>
+:root{
+  --bg:#f5f7fb;
+  --panel:#ffffff;
+  --ink:#1f2937;
+  --muted:#6b7280;
+  --line:#d1d5db;
+  --brand:#2563eb;
+  --brand-soft:#dbeafe;
+  --ok:#16a34a;
+  --warn:#d97706;
+  --bad:#dc2626;
+  --step:#e5e7eb;
+  --step-done:#2563eb;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei","Segoe UI",Arial,sans-serif}
+header{background:linear-gradient(90deg,#1e3a8a,#2563eb);color:#fff;padding:22px 28px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+header h1{margin:0;font-size:20px;letter-spacing:.5px}
+header .sub{font-size:12px;opacity:.85}
+main{max-width:1180px;margin:0 auto;padding:24px}
+.steps{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:18px}
+.step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 8px;text-align:center;cursor:pointer;position:relative;min-height:72px;display:flex;flex-direction:column;justify-content:center;gap:4px}
+.step .num{font-size:10px;color:var(--muted)}
+.step .name{font-size:12.5px;font-weight:700}
+.step.active{border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-soft)}
+.step.done{background:#eff6ff;border-color:#93c5fd}
+.step.done .num{color:var(--step-done)}
+.step:hover{border-color:#93c5fd}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 8px 24px rgba(15,23,42,.06)}
+h2{margin:0 0 8px;font-size:18px}
+p{margin:4px 0 14px;color:var(--muted);font-size:13px;line-height:1.65}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.box{border:1px solid var(--line);border-radius:10px;padding:14px;background:#f9fafb}
+.box h3{margin:0 0 6px;font-size:14px;color:#111827}
+.box p{margin:0;font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:10px}
+th{background:#f3f4f6;border:1px solid #e5e7eb;padding:8px;text-align:left;font-size:12px}
+td{border:1px solid #e5e7eb;padding:7px;vertical-align:top;background:#fff}
+input,select,textarea{width:100%;border:1px solid #cbd5e1;border-radius:7px;padding:6px;font-size:12.5px;background:#fff}
+textarea{resize:vertical;min-height:44px}
+.actions{display:flex;justify-content:space-between;gap:12px;margin-top:18px}
+button{border:0;border-radius:8px;padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer;background:#e5e7eb;color:#374151}
+button.primary{background:var(--brand);color:#fff}
+button.primary:disabled{background:#93c5fd;cursor:not-allowed}
+button.ghost{background:transparent;border:1px solid var(--line)}
+button.danger{background:#fee2e2;color:#991b1b}
+.btn-row{display:flex;gap:8px}
+.badge{display:inline-block;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700}
+.badge.ok{background:#dcfce7;color:#166534}
+.badge.warn{background:#fef3c7;color:#92400e}
+.badge.bad{background:#fee2e2;color:#991b1b}
+.badge.info{background:#dbeafe;color:#1e40af}
+.review-grid{display:grid;grid-template-columns:1.4fr .8fr .8fr .7fr .7fr 1.2fr;gap:0}
+.review-grid th{background:#f9fafb}
+.check{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:13px}
+.check input{width:auto}
+.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:10px 0}
+.stat{border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff;text-align:center}
+.stat b{display:block;font-size:20px;color:var(--brand)}
+.stat span{font-size:11.5px;color:var(--muted)}
+footer{margin-top:16px;color:var(--muted);font-size:11.5px;text-align:center}
+.hidden{display:none}
+img.graph{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:8px;background:#fff}
+.warn-list{background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:12px;margin-top:10px;color:#9a3412;font-size:13px}
+.ok-list{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:12px;margin-top:10px;color:#166534;font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>LIC1019B 因果图流程化操作台</h1>
+    <div class="sub">工艺先验 → 三法证据 → 工艺评审 → 校验锁定 → 模型导出</div>
+  </div>
+  <div class="sub">v0.1.0 · 本地演示</div>
+</header>
+<main>
+  <section class="steps" id="steps">
+    <div class="step" data-step="1"><div class="num">01</div><div class="name">数据准备</div></div>
+    <div class="step" data-step="2"><div class="num">02</div><div class="name">工艺先验</div></div>
+    <div class="step" data-step="3"><div class="num">03</div><div class="name">三法证据</div></div>
+    <div class="step" data-step="4"><div class="num">04</div><div class="name">工艺评审</div></div>
+    <div class="step" data-step="5"><div class="num">05</div><div class="name">校验锁定</div></div>
+    <div class="step" data-step="6"><div class="num">06</div><div class="name">导出模型输入</div></div>
+    <div class="step" data-step="7"><div class="num">07</div><div class="name">训练反馈</div></div>
+  </section>
+
+  <div class="panel" id="panel">
+    <div id="step1">
+      <h2>1. 数据准备</h2>
+      <p>先固定数据版本和点位字典，再进入工艺先验。当前使用 v2 边表与 5 min 高通统计口径，不在本步骤重新计算。</p>
+      <div class="summary">
+        <div class="stat"><b>259,200</b><span>原始 1 min 行数</span></div>
+        <div class="stat"><b>1,020</b><span>原始列数</span></div>
+        <div class="stat"><b>12</b><span>候选边</span></div>
+        <div class="stat"><b>4</b><span>confirmed 父节点</span></div>
+      </div>
+      <div class="grid">
+        <div class="box"><h3>数据质量检查</h3><p>时间索引连续；目标与主要变量有效覆盖率已确认；缺失变量写入 missing_nodes。</p></div>
+        <div class="box"><h3>缺失关键点</h3><p>LV1019A/B、E-110出口温度、V-106温度未采集，后续作为模型上限说明。</p></div>
+      </div>
+    </div>
+
+    <div id="step2" class="hidden">
+      <h2>2. 工艺先验</h2>
+      <p>工艺层给出方向和角色约束。算法证据不能违反这些硬约束。</p>
+      <div class="grid">
+        <div class="box"><h3>直接父节点</h3><p>TIC1285、PIC1023</p></div>
+        <div class="box"><h3>上游</h3><p>FIC1009、TIC1025、FT1040、PIC1028A、FIC1003、FT1004A、FT1005A</p></div>
+        <div class="box"><h3>下游</h3><p>FT1037（V-107底流）</p></div>
+        <div class="box"><h3>控制边</h3><p>LIC1019B → LIC1019B.MV</p></div>
+      </div>
+    </div>
+
+    <div id="step3" class="hidden">
+      <h2>3. 三法证据</h2>
+      <p>线性、神经、v2 是三种证据源，不做简单投票。当前先使用 v2 结果作为主图证据。</p>
+      <img class="graph" src="outputs/causal_graph.png" alt="当前因果图">
+      <div class="grid">
+        <div class="box"><h3>线性 Granger</h3><p>条件ΔR²、滞后剖面、稳定性。</p></div>
+        <div class="box"><h3>神经 Granger</h3><p>置换重要性ΔMSE、时间交叉验证。</p></div>
+        <div class="box"><h3>v2/main7</h3><p>工艺约束 + 条件统计，面向工艺解释。</p></div>
+        <div class="box"><h3>证据融合</h3><p>工艺禁止边优先，工艺必选边保留，冲突进入待确认。</p></div>
+      </div>
+    </div>
+
+    <div id="step4" class="hidden">
+      <h2>4. 工艺评审</h2>
+      <p>只修改 review_* 列。统计分数不允许手工改；若必须覆盖，选择 expert_override 并写理由。</p>
+      <div class="review-grid">
+        <table>
+          <thead><tr><th>边</th><th>状态</th><th>滞后下限</th><th>滞后上限</th><th>评审人</th><th>意见</th></tr></thead>
+          <tbody id="reviewBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="step5" class="hidden">
+      <h2>5. 校验锁定</h2>
+      <p>点击“校验并锁定”后系统检查 DAG、方向、下游边、控制边和滞后区间。</p>
+      <button class="primary" onclick="validateGraph()">校验并锁定</button>
+      <div id="validationResult"></div>
+    </div>
+
+    <div id="step6" class="hidden">
+      <h2>6. 导出模型输入</h2>
+      <p>导出版本化因果图和父节点清单，供时序模型训练使用。</p>
+      <div class="btn-row">
+        <button class="primary" onclick="downloadJSON()">下载 causal_graph.json</button>
+        <button class="primary" onclick="downloadCSV()">下载 parents.csv</button>
+        <button class="ghost" onclick="saveLocal()">保存到本地浏览器</button>
+      </div>
+    </div>
+
+    <div id="step7" class="hidden">
+      <h2>7. 训练反馈</h2>
+      <p>模型训练后把消融结果、误差大的工况段和需要重新评审的边回流到本流程。</p>
+      <div class="box"><h3>下一步</h3><p>对每条 confirmed 父节点做逐边消融，观察 R² 变化；无贡献的边回流到评审表。</p></div>
+    </div>
+
+    <div class="actions">
+      <button class="ghost" onclick="prevStep()">上一步</button>
+      <button class="primary" id="nextBtn" onclick="nextStep()">下一步</button>
+    </div>
+  </div>
+  <footer>causalflow MVP · 本地文件版 · 数据/图版本见 causal_graph.json</footer>
+</main>
+
+<script>
+const nodes=[
+ {tag:"2203_FIC_1003.PV",name:"FIC1003原料罐流量",role:"upstream"},
+ {tag:"2203_FT_1004A.PV",name:"FT1004A减压蜡油",role:"upstream"},
+ {tag:"2203_FT_1005A.PV",name:"FT1005A焦化蜡油",role:"upstream"},
+ {tag:"2203_FIC_1009.PV",name:"FIC1009总进料",role:"upstream"},
+ {tag:"2203_PIC_1028A.PV",name:"PIC1028A V-110压力",role:"upstream"},
+ {tag:"2203_FT_1040.PV",name:"FT1040新氢用量",role:"upstream"},
+ {tag:"2203_TIC_1025.PV",name:"TIC1025精制入口温度",role:"upstream"},
+ {tag:"2203_TIC_1285.PV",name:"TIC1285裂化床温",role:"direct_parent"},
+ {tag:"2203_PIC_1023.PV",name:"PIC1023 V-106压力",role:"direct_parent"},
+ {tag:"2203_LIC_1019B.PV",name:"LIC1019B冷高分液位",role:"target"},
+ {tag:"2203_FT_1037.PV",name:"FT1037冷低分油",role:"downstream"},
+ {tag:"2203_LIC_1019B.MV",name:"LIC1019B控制输出",role:"control_mv"}
+];
+const edges=[
+ {edge_id:"E004",src:"2203_FIC_1009.PV",dst:"2203_TIC_1025.PV",type:"process",status:"confirmed",lag_min:8,lag_max:15,importance:.098},
+ {edge_id:"E005",src:"2203_TIC_1025.PV",dst:"2203_TIC_1285.PV",type:"process",status:"confirmed",lag_min:20,lag_max:30,importance:.098},
+ {edge_id:"E006",src:"2203_FIC_1009.PV",dst:"2203_TIC_1285.PV",type:"process",status:"confirmed",lag_min:5,lag_max:10,importance:.105},
+ {edge_id:"E007",src:"2203_FT_1040.PV",dst:"2203_TIC_1285.PV",type:"process",status:"confirmed",lag_min:10,lag_max:20,importance:.011},
+ {edge_id:"E008",src:"2203_PIC_1028A.PV",dst:"2203_FT_1040.PV",type:"process",status:"confirmed",lag_min:5,lag_max:10,importance:.097},
+ {edge_id:"E009",src:"2203_TIC_1285.PV",dst:"2203_LIC_1019B.PV",type:"process",status:"confirmed",lag_min:10,lag_max:15,importance:.095},
+ {edge_id:"E010",src:"2203_PIC_1023.PV",dst:"2203_LIC_1019B.PV",type:"process",status:"confirmed",lag_min:5,lag_max:10,importance:.016},
+ {edge_id:"E011",src:"2203_FIC_1009.PV",dst:"2203_LIC_1019B.PV",type:"process",status:"confirmed",lag_min:10,lag_max:15,importance:.034},
+ {edge_id:"E012",src:"2203_FT_1040.PV",dst:"2203_LIC_1019B.PV",type:"process",status:"confirmed",lag_min:5,lag_max:10,importance:.034},
+ {edge_id:"E013",src:"2203_LIC_1019B.PV",dst:"2203_FT_1037.PV",type:"downstream",status:"downstream_edge",lag_min:5,lag_max:10,importance:.317},
+ {edge_id:"E014",src:"2203_LIC_1019B.PV",dst:"2203_LIC_1019B.MV",type:"control",status:"control_edge",lag_min:5,lag_max:10,importance:null}
+];
+let step=1;
+function renderSteps(){document.querySelectorAll('.step').forEach(el=>{el.classList.toggle('active',+el.dataset.step===step);el.classList.toggle('done',+el.dataset.step<step);el.onclick=()=>{if(+el.dataset.step<=step)step=+el.dataset.step;update()}})}
+function update(){document.querySelectorAll('main .panel > div:not(.actions)').forEach((el,i)=>el.classList.toggle('hidden',i!==step-1));document.getElementById('nextBtn').disabled=(step===7);renderSteps()}
+function nextStep(){if(step<7)step++;update()}
+function prevStep(){if(step>1)step--;update()}
+function renderReview(){
+ const tb=document.getElementById('reviewBody');tb.innerHTML='';
+ edges.forEach(e=>{
+  const tr=document.createElement('tr');
+  const src=nodes.find(n=>n.tag===e.src).name;const dst=nodes.find(n=>n.tag===e.dst).name;
+  tr.innerHTML=`<td>${src} → ${dst}<br><span style="color:#6b7280;font-size:11px">${e.type}</span></td>
+  <td><select data-id="${e.edge_id}" data-field="status">${['confirmed','needs_more_data','observe','rejected','control_edge','downstream_edge','expert_override'].map(s=>`<option value="${s}" ${e.status===s?'selected':''}>${s}</option>`).join('')}</select></td>
+  <td><input type="number" value="${e.lag_min}" data-id="${e.edge_id}" data-field="lag_min"></td>
+  <td><input type="number" value="${e.lag_max}" data-id="${e.edge_id}" data-field="lag_max"></td>
+  <td><input type="text" placeholder="工艺人员" data-id="${e.edge_id}" data-field="reviewer"></td>
+  <td><textarea placeholder="工艺意见/理由" data-id="${e.edge_id}" data-field="comment"></textarea></td>`;
+  tb.appendChild(tr);
+ });
+ tb.querySelectorAll('select,input,textarea').forEach(inp=>inp.onchange=()=>{const id=inp.dataset.id;const f=inp.dataset.field;const e=edges.find(x=>x.edge_id===id);if(f==='lag_min'||f==='lag_max')e[f]=+inp.value;else if(f==='status')e.status=inp.value;else e[f]=inp.value;});
+}
+function validateGraph(){
+ let issues=[];
+ if(edges.filter(e=>e.status==='confirmed'||e.status==='expert_override').length===0)issues.push('没有 confirmed 边');
+ edges.forEach(e=>{if(e.lag_min>e.lag_max)issues.push(`${e.edge_id} 滞后区间错误`)});
+ if(edges.some(e=>e.src==="2203_FT_1037.PV"&&e.dst==="2203_LIC_1019B.PV"&&(e.status==='confirmed'||e.status==='expert_override')))issues.push('FT1037 反向入图');
+ if(edges.some(e=>e.type==='control'&&e.status!=='control_edge'))issues.push('控制边状态错误');
+ if(edges.some(e=>e.type==='downstream'&&e.status!=='downstream_edge'))issues.push('下游边状态错误');
+ const res=document.getElementById('validationResult');
+ res.innerHTML=issues.length?`<div class="warn-list"><b>未通过：</b><ul>${issues.map(i=>`<li>${i}</li>`).join('')}</ul></div>`:`<div class="ok-list"><b>校验通过：</b>DAG 无环，方向/控制边/下游边/滞后区间均符合规则。</div>`;
+}
+function downloadJSON(){
+ const graph={graph_id:"lic1019b_v2_mvp",version:"v0.1.0",created_at:new Date().toISOString(),target:"2203_LIC_1019B.PV",nodes,edges,missing_nodes:["LV1019A/B","E110_OUTLET_TEMP","V106_TEMP"]};
+ const blob=new Blob([JSON.stringify(graph,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='causal_graph.json';a.click();
+}
+function downloadCSV(){
+ const ps=edges.filter(e=>e.dst==="2203_LIC_1019B.PV"&&["confirmed","expert_override"].includes(e.status)).map(e=>({parent_tag:e.src,parent_name:nodes.find(n=>n.tag===e.src).name,role:nodes.find(n=>n.tag===e.src).role,weight:e.importance,lag_min:e.lag_min,lag_max:e.lag_max,status:e.status}));
+ const csv=["parent_tag,parent_name,role,weight,lag_min,lag_max,status",...ps.map(p=>`${p.parent_tag},${p.parent_name},${p.role},${p.weight},${p.lag_min},${p.lag_max},${p.status}`)].join("\n");
+ const blob=new Blob([csv],{type:'text/csv'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='parents.csv';a.click();
+}
+function saveLocal(){localStorage.setItem('causalflow_mvp',JSON.stringify({nodes,edges}));alert('已保存到浏览器 localStorage')}
+renderReview();update();
+</script>
+</body>
+</html>

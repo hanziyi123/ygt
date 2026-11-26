@@ -1,0 +1,82 @@
+run:
+  id: lic1019b_v2_mvp
+  version: v0.1.0
+  created_at: "2026-11-26"
+  target:
+    tag: 2203_LIC_1019B.PV
+    display_name: LIC1019B冷高分液位
+
+data:
+  source_edges: data/edges_v2.csv
+  source_evidence: D:/加氢裂化/因果图核对/v2
+  output_dir: outputs
+
+nodes:
+  - tag: 2203_FIC_1003.PV
+    name: FIC1003原料罐流量
+    role: upstream
+    unit: "t/h"
+  - tag: 2203_FT_1004A.PV
+    name: FT1004A减压蜡油
+    role: upstream
+    unit: "t/h"
+  - tag: 2203_FT_1005A.PV
+    name: FT1005A焦化蜡油
+    role: upstream
+    unit: "t/h"
+  - tag: 2203_FIC_1009.PV
+    name: FIC1009总进料
+    role: upstream
+    unit: "t/h"
+  - tag: 2203_PIC_1028A.PV
+    name: PIC1028A V-110压力
+    role: upstream
+    unit: MPa
+  - tag: 2203_FT_1040.PV
+    name: FT1040新氢用量
+    role: upstream
+    unit: "kg/h"
+  - tag: 2203_TIC_1025.PV
+    name: TIC1025精制入口温度
+    role: upstream
+    unit: "degC"
+  - tag: 2203_TIC_1285.PV
+    name: TIC1285裂化床温
+    role: direct_parent
+    unit: degC
+  - tag: 2203_PIC_1023.PV
+    name: PIC1023 V-106压力
+    role: direct_parent
+    unit: MPa
+  - tag: 2203_LIC_1019B.PV
+    name: LIC1019B冷高分液位
+    role: target
+    unit: "%"
+  - tag: 2203_FT_1037.PV
+    name: FT1037冷低分油
+    role: downstream
+    unit: "t/h"
+  - tag: 2203_LIC_1019B.MV
+    name: LIC1019B控制输出
+    role: control_mv
+    unit: "%"
+
+process_rules:
+  forbidden_edges:
+    - ["2203_FT_1037.PV", "2203_LIC_1019B.PV"]
+  control_edges:
+    - ["2203_LIC_1019B.PV", "2203_LIC_1019B.MV"]
+  direct_parents:
+    - 2203_TIC_1285.PV
+    - 2203_PIC_1023.PV
+
+review:
+  statuses: [confirmed, rejected, needs_more_data, observe, control_edge, downstream_edge, expert_override]
+  require_comment_on_reject: true
+
+export:
+  graph_json: outputs/causal_graph.json
+  parents_csv: outputs/parents.csv
+  edges_csv: outputs/edges_confirmed.csv
+  graph_png: outputs/causal_graph.png
+  review_xlsx: review/edges_for_review.xlsx

@@ -1,0 +1,11 @@
+
+# runtime and local artifacts
+__pycache__/
+*.pyc
+.pylibs/
+uploads/
+runs/
+outputs/
+*.log
+*.tmp
+~$*
