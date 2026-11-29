@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 .pylibs/
+.state/
+.chrome-tmp*/
 uploads/
 runs/
 outputs/

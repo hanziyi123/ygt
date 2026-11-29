@@ -1,53 +1,52 @@
 # 因果图流程化操作台
 
-这是一个用于“原始数据 + 工艺资料 + 因果建模 + 工艺评审 + 模型导出”的引导式操作台。  
-当前版本为通用流程模板，不内置具体工厂案例数据；用户需要按步骤上传自己的数据与资料。
+这是一个用于“原始数据 + 工艺资料 + 因果建模 + 工艺评审 + 模型导出”的通用操作台。  
+LIC1019B 只是内置示例项目，代码路径不绑定具体装置；任意装置可通过上传数据 + 角色/先验边表使用。
 
 ## 当前流程
 
 ```text
 ① 数据准备
-   上传过程数据 CSV/Parquet
-   上传点位表
-   上传 P&ID / DCS / 控制组态等资料
+   上传过程数据 CSV/Parquet/Excel
+   上传点位表（可选）
+   上传 P&ID / DCS / 控制组态等资料（可选）
+   或点击“加载 LIC1019B 示例”
 
 ② 工艺先验
    选择目标变量
    给每个变量指定角色：
    直接父节点 / 上游变量 / 下游变量 / 控制变量 / 缺失需补测
+   可上传工艺先验边表 CSV：src,dst,lag_low,lag_high,edge_type,reason
 
 ③ 因果图构建
-   设置最大滞后
-   选择方法：线性 Granger / 神经 Granger / v2工艺约束图 / 三法并集
-   生成候选边表
+   设置重采样、最大滞后、高通、折数、seed
+   选择方法：线性 Granger / 神经 Granger / v2工艺约束图 / 三法证据
+   真正执行算法，生成证据长表和候选边表
 
 ④ 工艺评审
-   中文评审状态
-   填写评审人
-   填写工艺意见 / 批注
-   修改滞后区间
-   保存后返回第③步继续修正因果图
+   逐条改评审状态、滞后区间、评审人、工艺意见
+   只有点“保存评审”才写回，未保存的修改不生效
 
 ⑤ 校验锁定
-   检查已确认边
-   检查滞后区间
-   检查下游变量不能作为父节点
-   检查 DAG / 环路
+   检查唯一 ID、滞后区间、禁止边、下游/控制变量、DAG/环路、路径滞后
+   通过后锁定图版本
 
 ⑥ 模型导出
    生成版本目录
-   导出 causal_graph.json
-   导出 edges.csv
+   导出 causal_graph.json / parents.csv / model_inputs.json / edges.csv
    供时序模型训练使用
 
 ⑦ 训练反馈
-   预留模型结果、逐边消融、误差工况回流接口
+   上传模型指标 CSV / 逐边消融 CSV（可选）
+   写本轮结论，生成 feedback_summary.md
+   反馈只作为下一轮评审输入，不自动改图
 ```
 
 ## 启动
 
 ```bash
 cd causalflow_mvp
+pip install -r requirements.txt
 python -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
 ```
 
@@ -55,20 +54,42 @@ python -m streamlit run streamlit_app.py --server.port 8502 --server.address 127
 
 ```text
 causalflow_mvp/
-├── streamlit_app.py        # 引导式操作台
-├── causalflow.py           # CLI 版流程
-├── draw_graph.py           # 图绘制
-├── app.html                # 静态演示页
+├── streamlit_app.py        # 操作台（调用 engine.py）
+├── engine.py               # 通用三法引擎：数据准备 / 线性 / 神经 / v2 / 融合 / 校验 / 导出
+├── causalflow.py           # CLI 版流程（读已有 v2 边表，作为兼容入口）
+├── draw_graph.py           # 旧图绘制脚本（未被 UI 调用）
+├── app.html                # 静态演示页（未被 UI 调用）
+├── requirements.txt
+├── templates/              # 模型指标 / 逐边消融 CSV 模板
 ├── configs/
 ├── data/
 ├── review/
 ├── outputs/
-├── uploads/                # 用户上传资料
-└── runs/                   # 每次导出的版本目录
+├── uploads/                # 用户上传资料（刷新恢复用）
+├── .state/                 # 本地会话状态（自动生成，不入库）
+└── runs/                   # 旧版输出目录（新版本输出到 数据储存）
 ```
+
+## 算法与旧脚本的关系
+
+- `engine.py` 把原 `因果方法_分析/` 与 `因果图核对/v2/` 里的线性 Granger、神经 MLP、v2 工艺约束逻辑，重构成通用接口；不再依赖 `H_v4.npz` 或 LIC1019B 列名。
+- 旧脚本继续保留，作为回归基线：同一数据口径下，新引擎的 ΔR²/ΔMSE 应与 `边表_v2.csv`、`线性ΔR2_v2.csv`、`神经Granger_v2.csv` 在容差内一致。
+- 当前 UI 已真实执行算法；`causalflow.py` 仍只读已有边表，属于兼容/演示入口。
+
+## 输出位置
+
+每次锁定因果图版本后，所有文件统一放到：
+
+```text
+D:\加氢裂化\数据储存\YYYY-MM-DD\
+```
+
+同一天第二次及以后锁定会生成 `YYYY-MM-DD_2`、`YYYY-MM-DD_3`，不覆盖当天更早的结果。  
+每个目录包含 `graph.png`、`causal_graph.json`、`parents.csv`、`model_inputs.json`、`edges.csv`、`edges_confirmed.csv`、`manifest.json`，有训练反馈时还会有 `feedback/`。
 
 ## 注意
 
-- 当前版本重点完成“流程引导 + 评审界面 + 校验 + 导出”。
-- Granger / 神经因果算法尚未在 Streamlit 中动态执行，当前第③步先生成候选边表。
-- 后续版本将把 `linear_granger.py`、`neural_granger.py` 和 `v2_graph.py` 接入按钮触发任务队列。
+- 神经 Granger 依赖 PyTorch；未安装时 UI 会提示，不影响线性/v2。
+- 图版本锁定后只读；重新评审需从当前版本新建 draft。
+- 下游/控制边可进入 `model_inputs.json` 的 `predictive_features`，但不会进入 `parents.csv` 的 `causal_parent`。
+- 页面表格为中文预览；下载的 CSV 保留英文字段名，供模型/脚本直接读取。

@@ -1,272 +1,1315 @@
-﻿# -*- coding: utf-8 -*-
-"""LIC1019B/通用因果图流程化操作台：引导式上传、评审、建模、导出。"""
+# -*- coding: utf-8 -*-
+"""因果图流程化操作台：通用三法建图 + 工艺评审 + 校验 + 模型导出。
+
+后台算法在 engine.py；本文件只负责交互和状态管理。
+"""
 from __future__ import annotations
 
+import io
 import json
+import pickle
+import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-ROOT = Path(__file__).resolve().parent
-RUNS = ROOT / "runs"
-UPLOAD_DIR = ROOT / "uploads"
-RUNS.mkdir(exist_ok=True, parents=True)
-UPLOAD_DIR.mkdir(exist_ok=True, parents=True)
+import engine
 
-st.set_page_config(page_title="因果图流程化操作台", page_icon="🧭", layout="wide")
-st.title("因果图流程化操作台")
-st.caption("上传数据 → 建立工艺先验 → 因果图构建 → 工艺评审 → 校验锁定 → 导出 → 训练反馈")
+ROOT = Path(__file__).resolve().parent
+DATA_STORE = Path(r"D:\加氢裂化\数据储存")
+STATE_DIR = ROOT / ".state"
+STATE_FILE = STATE_DIR / "current_session.json"
+CAND_PKL = STATE_DIR / "candidate.pkl"
+EV_PKL = STATE_DIR / "evidence.pkl"
+PREP_PKL = STATE_DIR / "prep.pkl"
+UPLOADS = ROOT / "uploads"
+DATA_STORE.mkdir(exist_ok=True, parents=True)
+STATE_DIR.mkdir(exist_ok=True, parents=True)
+UPLOADS.mkdir(exist_ok=True, parents=True)
+
+TARGET_EXAMPLE = "冷高分液位LIC1019B"
+EXAMPLE_CSV = Path(r"D:\加氢裂化\LIC1019B_PV_1min_clean.csv")
+
+EXAMPLE_ROLES = {
+    "裂化反应器床层温度TIC1285": "direct_parent",
+    "反应压力PIC1023": "direct_parent",
+    "反应总进料量FIC1009": "upstream",
+    "精制反应进料温度TIC1025": "upstream",
+    "新氢用量FT1040": "upstream",
+    "新氢管网压力PIC1028A": "upstream",
+    "罐区蜡油流量FIC1003": "upstream",
+    "混合蜡油流量FT1004A": "upstream",
+    "焦化蜡油流量FT1005A": "upstream",
+    "冷低分油流量FT1037": "downstream",
+}
+EXAMPLE_PRIOR = [
+    {"src": "反应总进料量FIC1009", "dst": "精制反应进料温度TIC1025", "lag_low": 10, "lag_high": 15, "reason": "进料→R-101入口温度"},
+    {"src": "精制反应进料温度TIC1025", "dst": "裂化反应器床层温度TIC1285", "lag_low": 20, "lag_high": 30, "reason": "精制入口→裂化床温"},
+    {"src": "反应总进料量FIC1009", "dst": "裂化反应器床层温度TIC1285", "lag_low": 5, "lag_high": 10, "reason": "进料→床温直接项"},
+    {"src": "新氢用量FT1040", "dst": "裂化反应器床层温度TIC1285", "lag_low": 10, "lag_high": 20, "reason": "新氢→床温，弱"},
+    {"src": "新氢管网压力PIC1028A", "dst": "新氢用量FT1040", "lag_low": 5, "lag_high": 10, "reason": "V-110压力→新氢流量"},
+    {"src": "裂化反应器床层温度TIC1285", "dst": TARGET_EXAMPLE, "lag_low": 10, "lag_high": 15, "reason": "床温→V-103气相→E-110→V-106"},
+    {"src": "反应压力PIC1023", "dst": TARGET_EXAMPLE, "lag_low": 5, "lag_high": 10, "reason": "V-106压力→气液平衡"},
+    {"src": "反应总进料量FIC1009", "dst": TARGET_EXAMPLE, "lag_low": 10, "lag_high": 15, "reason": "进料→气相负荷"},
+    {"src": "新氢用量FT1040", "dst": TARGET_EXAMPLE, "lag_low": 5, "lag_high": 10, "reason": "新氢→气相负荷"},
+    {"src": TARGET_EXAMPLE, "dst": "冷低分油流量FT1037", "edge_type": "downstream", "lag_low": 5, "lag_high": 10, "reason": "V-106→LV1019A/B→V-107→FT1037"},
+]
+EXAMPLE_FORBIDDEN = [("冷低分油流量FT1037", TARGET_EXAMPLE)]
+EXAMPLE_MISSING = [
+    {"tag": "2203_LV_1019A/B", "reason": "LIC1019B 真实阀位未采集"},
+    {"tag": "E110_OUTLET_TEMP", "reason": "E-110 出口温度未采集"},
+    {"tag": "V106_TEMP", "reason": "V-106 温度未采集"},
+]
+
+PARENT_COLS_CN = {
+    "parent_tag": "父节点位号",
+    "parent_name": "父节点名称",
+    "role": "角色",
+    "usage": "用途",
+    "weight": "重要性",
+    "weight_source": "重要性来源",
+    "lag_low": "滞后下限(min)",
+    "lag_high": "滞后上限(min)",
+    "lag_unit": "滞后单位",
+    "status": "评审状态",
+    "graph_version": "图版本",
+    "comment": "备注",
+}
+EDGE_COLS_CN = {
+    "edge_id": "边编号",
+    "src": "源变量",
+    "dst": "目标变量",
+    "edge_type": "边类型",
+    "relationship": "关系",
+    "method_sources": "证据来源",
+    "linear_score": "线性ΔR²",
+    "linear_stability": "线性稳定性",
+    "linear_lag": "线性滞后",
+    "neural_score": "神经ΔMSE",
+    "neural_stability": "神经稳定性",
+    "neural_lag": "神经滞后",
+    "v2_score": "v2分数",
+    "v2_lag": "v2滞后",
+    "lag_low": "滞后下限(min)",
+    "lag_high": "滞后上限(min)",
+    "importance": "重要性",
+    "importance_source": "重要性来源",
+    "process_status": "工艺状态",
+    "review_status": "评审状态",
+    "reviewer": "评审人",
+    "review_time": "评审时间",
+    "comment": "工艺意见",
+}
+
+
+def localize_table(df: pd.DataFrame, mapping: dict[str, str]) -> pd.DataFrame:
+    """Rename only for display; downloaded files keep the English contract."""
+    return df.rename(columns={k: v for k, v in mapping.items() if k in df.columns})
+
+
+ROLE_VALUE_CN = {
+    "target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
+    "downstream": "下游", "control_mv": "控制变量", "missing": "缺失",
+}
+USAGE_VALUE_CN = {"causal_parent": "因果父节点", "predictive_feature": "预测特征"}
+STATUS_VALUE_CN = {
+    "confirmed": "已确认", "expert_override": "专家覆盖", "observe": "观察",
+    "rejected": "剔除", "needs_more_data": "补数据", "control_edge": "控制边",
+    "downstream_edge": "下游边", "proposed": "待评审",
+}
+
+
+def effective_review_status(edge_type: str, status: str) -> str:
+    """Downstream/control edges must not become causal 'confirmed' by batch."""
+    if status == "已确认" and edge_type == "downstream":
+        return "下游边"
+    if status == "已确认" and edge_type == "control":
+        return "控制边"
+    return status
+
+
+def localize_parent_table(df: pd.DataFrame) -> pd.DataFrame:
+    out = localize_table(df, PARENT_COLS_CN).copy()
+    if "角色" in out.columns:
+        out["角色"] = out["角色"].map(lambda x: ROLE_VALUE_CN.get(str(x), x))
+    if "用途" in out.columns:
+        out["用途"] = out["用途"].map(lambda x: USAGE_VALUE_CN.get(str(x), x))
+    if "评审状态" in out.columns:
+        out["评审状态"] = out["评审状态"].map(lambda x: STATUS_VALUE_CN.get(str(x), x))
+    return out
+
+
+def _json_lag_label(x) -> str:
+    if isinstance(x, dict):
+        lo, hi = x.get("low"), x.get("high")
+        if lo is not None and hi is not None:
+            return f"{float(lo):.0f}–{float(hi):.0f} min"
+        if lo is not None:
+            return f"{float(lo):.0f} min"
+    return "—"
+
+
+def _json_imp_label(x) -> str:
+    if isinstance(x, dict):
+        for k in ("linear_delta_r2", "neural_delta_mse", "v2_score"):
+            v = x.get(k)
+            if v is not None:
+                return f"{v:.4f}"
+        if x.get("consensus"):
+            return str(x["consensus"])
+    return "—"
+
+
+def render_causal_graph_json(path: Path):
+    g = json.loads(path.read_text(encoding="utf-8"))
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("图版本", g.get("version", "—"))
+    c2.metric("目标", g.get("target", "—"))
+    c3.metric("节点数", len(g.get("nodes", [])))
+    c4.metric("边数", len(g.get("edges", [])))
+    edges = pd.DataFrame(g.get("edges", []))
+    if len(edges):
+        show = pd.DataFrame({
+            "边编号": edges.get("edge_id", ""),
+            "源变量": edges.get("src", ""),
+            "目标变量": edges.get("dst", ""),
+            "边类型": edges.get("edge_type", ""),
+            "用途": edges.get("usage", ""),
+            "滞后": edges.get("lag_edge", pd.Series([None] * len(edges))).map(_json_lag_label),
+            "重要性": edges.get("importance", pd.Series([None] * len(edges))).map(_json_imp_label),
+            "评审状态": edges.get("status", ""),
+        })
+        st.dataframe(show, use_container_width=True, hide_index=True, height=240)
+    with st.expander("查看原始 causal_graph.json（供模型/开发排查）", expanded=False):
+        st.code(json.dumps(g, ensure_ascii=False, indent=2)[:8000], language="json")
+
+
+def render_model_inputs_json(path: Path):
+    m = json.loads(path.read_text(encoding="utf-8"))
+    parents = m.get("causal_parents", []) or []
+    preds = m.get("predictive_features", []) or []
+    c1, c2 = st.columns(2)
+    c1.metric("因果父节点", len(parents))
+    c2.metric("预测特征", len(preds))
+    st.markdown("**因果父节点（进 parents.csv / 因果模型）**")
+    st.write("、".join(parents) if parents else "无")
+    if preds:
+        p = pd.DataFrame(preds).rename(columns={"tag": "变量", "usage": "用途", "reason": "原因"})
+        st.markdown("**预测特征（可进模型，但不作因果父节点）**")
+        st.dataframe(p, use_container_width=True, hide_index=True)
+    with st.expander("查看原始 model_inputs.json（供模型/开发排查）", expanded=False):
+        st.code(json.dumps(m, ensure_ascii=False, indent=2)[:8000], language="json")
+
+
+def render_manifest_json(path: Path):
+    m = json.loads(path.read_text(encoding="utf-8"))
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("目标", m.get("target", "—"))
+    c2.metric("候选边", m.get("n_edges", "—"))
+    c3.metric("已确认边", m.get("n_confirmed", "—"))
+    c4.metric("数据 hash", str(m.get("data_hash", "—"))[:14] + "…")
+    st.caption(f"运行目录：{m.get('run_id', '—')}；创建时间：{m.get('created_at', '—')}")
+    with st.expander("查看原始 manifest.json（审计用）", expanded=False):
+        st.code(json.dumps(m, ensure_ascii=False, indent=2)[:8000], language="json")
+
+
+
 
 STEPS = ["① 数据准备", "② 工艺先验", "③ 因果图构建", "④ 工艺评审", "⑤ 校验锁定", "⑥ 模型导出", "⑦ 训练反馈"]
-STATUSES = ["已确认", "待补充数据", "观察", "剔除", "控制边", "下游边", "专家覆盖"]
 
-if "step" not in st.session_state:
-    st.session_state.step = 1
-if "data_df" not in st.session_state:
-    st.session_state.data_df = None
-if "points" not in st.session_state:
-    st.session_state.points = None
-if "edges" not in st.session_state:
-    st.session_state.edges = None
-if "validation" not in st.session_state:
-    st.session_state.validation = None
-if "versions" not in st.session_state:
-    st.session_state.versions = []
+st.set_page_config(page_title="因果图流程化操作台", page_icon="🧭", layout="wide")
+st.markdown(
+    """
+    <style>
+    .block-container {padding-top: 1.4rem; padding-bottom: 2rem;}
+    div[data-testid="stMetricValue"] {font-size: 1.35rem;}
+    .small-note {color: #6b7280; font-size: 0.86rem; line-height: 1.55;}
+    .upload-help {min-height: 3.6rem; color: #6b7280; font-size: 0.86rem; line-height: 1.55;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+st.title("因果图流程化操作台")
+st.caption("数据 → 工艺先验 → 三法证据 → 工艺评审 → 校验锁定 → 模型导出")
 
 
-def go(step):
-    st.session_state.step = step
+# ---------------------------------------------------------------------------
+# state helpers
+# ---------------------------------------------------------------------------
+
+def init_state():
+    defaults = {
+        "step": 1,
+        "raw_df": None,
+        "data_path": None,
+        "time_col": None,
+        "target": None,
+        "roles": {},
+        "points": None,
+        "prior_edges": [],
+        "forbidden_edges": [],
+        "missing_nodes": [],
+        "project_name": "未命名项目",
+        "prep": None,
+        "quality": None,
+        "evidence": None,
+        "candidate": None,
+        "run_meta": None,
+        "validation": None,
+        "validation_done": False,
+        "locked": False,
+        "run_dir": None,
+        "review_rev": 0,
+        "last_methods": [],
+        "workflow_done": False,
+        "finish_error": False,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+def go(step: int):
+    st.session_state.step = int(max(1, min(7, step)))
+    save_state()
     st.rerun()
 
+
+def reset_analysis():
+    st.session_state.prep = None
+    st.session_state.quality = None
+    st.session_state.evidence = None
+    st.session_state.candidate = None
+    st.session_state.run_meta = None
+    st.session_state.validation = None
+    st.session_state.validation_done = False
+    st.session_state.locked = False
+    st.session_state.run_dir = None
+    st.session_state.workflow_done = False
+    st.session_state.finish_error = False
+
+
+def complete_workflow():
+    """Finish the 7-step flow without looping back to step 7."""
+    if st.session_state.get("locked") and st.session_state.get("run_dir"):
+        st.session_state.workflow_done = True
+        st.session_state.finish_error = False
+    else:
+        st.session_state.finish_error = True
+    save_state()
+    st.rerun()
+
+
+def read_table(path_or_buffer, name: str) -> pd.DataFrame:
+    low = str(name).lower()
+    if low.endswith(".parquet"):
+        return pd.read_parquet(path_or_buffer)
+    if low.endswith(".xlsx") or low.endswith(".xls"):
+        return pd.read_excel(path_or_buffer)
+    last = None
+    for enc in ("utf-8-sig", "gbk", "gb18030", "utf-8"):
+        try:
+            # UploadedFile / BytesIO must be rewound before each retry;
+            # otherwise a failed UTF-8 read leaves the pointer mid-file and
+            # the GBK retry parses garbage (this was the "找不到时间列" bug).
+            if hasattr(path_or_buffer, "seek"):
+                path_or_buffer.seek(0)
+            df = pd.read_csv(path_or_buffer, encoding=enc)
+            df.columns = [str(c).strip().lstrip("\ufeff") for c in df.columns]
+            return df
+        except Exception as e:
+            last = e
+    raise last
+
+
+def save_state():
+    """Persist the local single-user session so a browser refresh resumes it."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {}
+        for k in [
+            "step", "data_path", "time_col", "target", "roles", "prior_edges",
+            "forbidden_edges", "missing_nodes", "project_name", "quality",
+            "run_meta", "validation", "validation_done", "locked", "run_dir",
+            "review_rev", "last_methods", "workflow_done", "finish_error",
+        ]:
+            payload[k] = st.session_state.get(k)
+        STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                              encoding="utf-8")
+        cand = st.session_state.get("candidate")
+        if cand is not None:
+            cand.to_pickle(CAND_PKL)
+        ev = st.session_state.get("evidence")
+        if ev is not None:
+            ev.to_pickle(EV_PKL)
+        prep = st.session_state.get("prep")
+        if prep is not None:
+            with open(PREP_PKL, "wb") as f:
+                pickle.dump(prep, f)
+        points = st.session_state.get("points")
+        if points is not None:
+            points.to_pickle(STATE_DIR / "points.pkl")
+    except Exception:
+        pass
+
+
+def load_state() -> bool:
+    """Restore the last local session; returns True if something was restored."""
+    if not STATE_FILE.exists():
+        return False
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        for k, v in data.items():
+            if k in st.session_state or k in {
+                "step", "data_path", "time_col", "target", "roles", "prior_edges",
+                "forbidden_edges", "missing_nodes", "project_name", "quality",
+                "run_meta", "validation", "validation_done", "locked", "run_dir",
+                "review_rev", "last_methods", "workflow_done", "finish_error",
+            }:
+                st.session_state[k] = v
+        data_path = st.session_state.get("data_path")
+        if data_path and Path(data_path).exists():
+            st.session_state.raw_df = read_table(Path(data_path), Path(data_path).name)
+        if CAND_PKL.exists():
+            st.session_state.candidate = pd.read_pickle(CAND_PKL)
+        if EV_PKL.exists():
+            st.session_state.evidence = pd.read_pickle(EV_PKL)
+        if PREP_PKL.exists():
+            with open(PREP_PKL, "rb") as f:
+                st.session_state.prep = pickle.load(f)
+        pkl_points = STATE_DIR / "points.pkl"
+        if pkl_points.exists():
+            st.session_state.points = pd.read_pickle(pkl_points)
+        return True
+    except Exception:
+        return False
+
+
+def clear_state():
+    for p in [STATE_FILE, CAND_PKL, EV_PKL, PREP_PKL, STATE_DIR / "points.pkl"]:
+        try:
+            p.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def new_project():
+    clear_state()
+    st.session_state.clear()
+    init_state()
+    st.rerun()
+
+
+
+
+def role_options():
+    return list(engine.ROLE_LABELS.values())
+
+
+def role_key(label: str) -> str:
+    return engine.ROLE_KEYS.get(label, "unused")
+
+
+def role_label(key: str) -> str:
+    return engine.ROLE_LABELS.get(key, "不使用")
+
+
+def load_example():
+    if not EXAMPLE_CSV.exists():
+        st.error(f"示例数据不存在：{EXAMPLE_CSV}")
+        return
+    df = read_table(EXAMPLE_CSV, EXAMPLE_CSV.name)
+    st.session_state.raw_df = df
+    st.session_state.data_path = str(EXAMPLE_CSV)
+    st.session_state.time_col = engine.find_time_column(df, "时间")
+    st.session_state.target = TARGET_EXAMPLE
+    st.session_state.roles = dict(EXAMPLE_ROLES)
+    st.session_state.prior_edges = [dict(x) for x in EXAMPLE_PRIOR]
+    st.session_state.forbidden_edges = list(EXAMPLE_FORBIDDEN)
+    st.session_state.missing_nodes = list(EXAMPLE_MISSING)
+    st.session_state.project_name = "LIC1019B 示例"
+    st.session_state.points = pd.DataFrame(
+        [{"变量": k, "角色": role_label(v)} for k, v in EXAMPLE_ROLES.items()]
+        + [{"变量": TARGET_EXAMPLE, "角色": "目标"}]
+    )
+    reset_analysis()
+    st.session_state.step = 2
+    save_state()
+    st.rerun()
+
+
+def current_numeric_columns() -> list[str]:
+    df = st.session_state.raw_df
+    if df is None:
+        return []
+    tcol = st.session_state.time_col
+    out = []
+    for c in df.columns:
+        if c == tcol:
+            continue
+        if pd.api.types.is_numeric_dtype(df[c]):
+            out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# sidebar
+# ---------------------------------------------------------------------------
+
+init_state()
+restored = load_state()
 
 with st.sidebar:
     st.markdown("### 流程导航")
     st.caption("按步骤推进，点击可跳转")
     for i, name in enumerate(STEPS, 1):
-        st.button(name, use_container_width=True, on_click=go, args=(i,), type="primary" if st.session_state.step == i else "secondary")
+        st.button(name, use_container_width=True, on_click=go, args=(i,),
+                  type="primary" if st.session_state.step == i else "secondary")
     st.divider()
     st.markdown("### 当前状态")
-    st.write(f"当前步骤：{STEPS[st.session_state.step-1]}")
-    st.write("数据：已上传" if st.session_state.data_df is not None else "数据：未上传")
-    st.write("图：已生成" if st.session_state.edges is not None else "图：未生成")
+    st.write(f"项目：{st.session_state.project_name}")
+    st.write(f"步骤：{STEPS[st.session_state.step - 1]}")
+    st.write(f"数据：{'已加载' if st.session_state.raw_df is not None else '未加载'}")
+    st.write(f"目标：{st.session_state.target or '未选择'}")
+    st.write(f"候选边：{0 if st.session_state.candidate is None else len(st.session_state.candidate)}")
+    st.write(f"图：{'已锁定' if st.session_state.locked else '未锁定'}")
+    st.divider()
+    if restored:
+        st.caption("已恢复上次进度")
+    if st.button("加载 LIC1019B 示例", use_container_width=True):
+        load_example()
+    if st.button("新建项目（清空当前进度）", use_container_width=True):
+        new_project()
 
 step = st.session_state.step
 
+
+# ---------------------------------------------------------------------------
+# step 1: data
+# ---------------------------------------------------------------------------
+
 if step == 1:
-    st.subheader("① 数据准备：请上传原始数据与资料")
-    st.markdown("请按下方顺序上传。系统会逐步检查数据格式、时间列、目标变量和必要资料，不会直接套用示例数据。")
+    st.subheader("① 数据准备：上传数据与工艺资料")
+    st.markdown(
+        '<div class="small-note">系统不内置案例数据；可以上传任意装置的数据。'
+        '第一次使用建议点左侧“加载 LIC1019B 示例”先跑通流程。</div>',
+        unsafe_allow_html=True,
+    )
 
-    with st.form("upload_form", clear_on_submit=False):
-        st.markdown("##### 1. 上传过程数据")
-        st.caption("支持 CSV / Parquet。若为 Excel，请先另存为 CSV。")
-        data_file = st.file_uploader("选择数据文件", accept_multiple_files=False)
-        st.markdown("##### 2. 上传点位表")
-        st.caption("建议列：位号、中文名称、单位、设备、工艺角色、允许滞后区间。")
-        point_file = st.file_uploader("选择点位表", accept_multiple_files=False)
-        st.markdown("##### 3. 上传工艺资料")
-        st.caption("P&ID / DCS 截图 / 控制组态 / 点位说明等，支持多个文件。")
-        process_files = st.file_uploader("选择工艺资料", accept_multiple_files=True)
-        submitted = st.form_submit_button("开始数据检查", use_container_width=True, type="primary")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("##### 1. 过程数据")
+        st.caption("CSV / Parquet / Excel，需包含时间列和目标变量。")
+        data_file = st.file_uploader("选择过程数据", type=["csv", "parquet", "xlsx", "xls"], key="up_data")
+    with c2:
+        st.markdown("##### 2. 点位表")
+        st.caption("可选：位号、名称、单位、角色、允许滞后。")
+        point_file = st.file_uploader("选择点位表", type=["csv", "xlsx", "xls"], key="up_points")
+    with c3:
+        st.markdown("##### 3. 工艺资料")
+        st.caption("P&ID / DCS 截图 / POU 组态，支持多个文件。")
+        process_files = st.file_uploader("选择工艺资料", accept_multiple_files=True, key="up_docs")
 
-    if submitted:
-        if not data_file:
-            st.error("请先上传过程数据文件。")
-        else:
+    if st.button("开始数据检查", type="primary", use_container_width=True, disabled=data_file is None):
+        try:
+            df = read_table(data_file, data_file.name)
+            tcol = engine.find_time_column(df)
+            st.session_state.raw_df = df
             try:
-                if data_file.name.lower().endswith(".csv"):
-                    df = pd.read_csv(data_file)
-                else:
-                    df = pd.read_parquet(data_file)
-                st.session_state.data_df = df
-                if point_file:
-                    pts = pd.read_csv(point_file)
-                    st.session_state.points = pts
-                st.session_state.uploaded_assets = [f.name for f in process_files]
-                st.success(f"数据读取成功：{df.shape[0]} 行 × {df.shape[1]} 列。")
-                if "时间" in df.columns:
-                    st.info(f"检测到时间列：{df['时间'].dtype}")
-                else:
-                    st.warning("未检测到名为“时间”的时间列，请在下一步确认时间列。")
-                for f in process_files:
-                    (UPLOAD_DIR / f.name).write_bytes(f.getbuffer())
-                st.session_state.step = 2
-                st.rerun()
-            except Exception as e:
-                st.error(f"数据读取失败：{e}")
+                safe = Path(data_file.name).name
+                data_file.seek(0)
+                dest = UPLOADS / safe
+                dest.write_bytes(data_file.read())
+                st.session_state.data_path = str(dest)
+            except Exception:
+                pass
+            st.session_state.time_col = tcol
+            st.session_state.project_name = Path(data_file.name).stem
+            if point_file is not None:
+                try:
+                    st.session_state.points = read_table(point_file, point_file.name)
+                except Exception as e:
+                    st.warning(f"点位表读取失败：{e}")
+            for f in process_files or []:
+                safe = Path(f.name).name
+                (UPLOADS / safe).write_bytes(f.getbuffer())
+            reset_analysis()
+            if tcol is None:
+                st.warning("已读取数据，但未自动识别时间列。请在下方手动选择时间列。")
+            else:
+                st.success(f"读取成功：{df.shape[0]:,} 行 × {df.shape[1]} 列；时间列：{tcol}")
+        except Exception as e:
+            st.error(f"数据读取失败：{e}")
 
-    if st.session_state.data_df is not None:
-        st.write("当前数据预览：")
-        st.dataframe(st.session_state.data_df.head(20), use_container_width=True)
-        if st.button("进入下一步：工艺先验", type="primary"):
+    if st.session_state.raw_df is not None:
+        df = st.session_state.raw_df
+        st.divider()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("行数", f"{len(df):,}")
+        m2.metric("列数", len(df.columns))
+        m3.metric("时间列", st.session_state.time_col or "未识别")
+        m4.metric("数值列", len(current_numeric_columns()))
+
+        st.markdown("##### 时间列确认")
+        options = [str(c) for c in df.columns]
+        default_idx = options.index(st.session_state.time_col) if st.session_state.time_col in options else 0
+        c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+        with c1:
+            picked = st.selectbox("用于时间对齐的列", options, index=default_idx, key="time_col_pick")
+        with c2:
+            if st.button("确认时间列", type="primary", use_container_width=True):
+                st.session_state.time_col = picked
+                reset_analysis()
+                st.success(f"时间列已设为：{picked}")
+                st.rerun()
+        if st.session_state.time_col is None:
+            st.error("尚未确认时间列，确认后才能进入下一步。")
+
+        st.dataframe(df.head(12), use_container_width=True, height=260)
+        if st.button("进入下一步：工艺先验", type="primary", disabled=st.session_state.time_col is None):
             go(2)
 
+
+# ---------------------------------------------------------------------------
+# step 2: process prior
+# ---------------------------------------------------------------------------
+
 elif step == 2:
-    st.subheader("② 工艺先验：确认变量角色与方向")
-    st.markdown("请填写目标变量，并给每个候选变量指定角色。系统会用这些信息约束后续因果方向。")
-    if st.session_state.data_df is None:
-        st.warning("请先在第①步上传数据。")
+    st.subheader("② 工艺先验：目标与变量角色")
+    df = st.session_state.raw_df
+    if df is None:
+        st.warning("请先在第①步加载数据。")
     else:
-        cols = list(st.session_state.data_df.columns)
-        with st.form("prior_form"):
-            target = st.selectbox("目标变量", cols)
-            st.markdown("##### 变量角色与工艺约束")
-            roles = {}
-            for c in cols:
-                if c == target:
-                    continue
-                role = st.selectbox(f"{c} 的角色", ["不使用", "直接父节点", "上游变量", "下游变量", "控制变量", "缺失/需补测"], key=f"role_{c}")
-                if role != "不使用":
-                    roles[c] = role
-            confirmed = st.form_submit_button("保存工艺先验", use_container_width=True, type="primary")
-        if confirmed:
-            st.session_state.target = target
-            st.session_state.roles = roles
-            st.success("工艺先验已保存。")
-            if st.button("进入因果图构建", type="primary"):
-                go(3)
+        num_cols = current_numeric_columns()
+        if not num_cols:
+            st.error("没有可用的数值列。")
+        else:
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                default_target = st.session_state.target if st.session_state.target in num_cols else num_cols[0]
+                target = st.selectbox("目标变量", num_cols, index=num_cols.index(default_target))
+            with c2:
+                st.metric("候选变量", len([c for c in num_cols if c != target]))
+
+            st.markdown("##### 变量角色")
+            st.caption("角色会约束方向：下游/控制变量不能作为已确认父节点；上游变量可沿先验路径进入图。")
+            rows = []
+            for c in [x for x in num_cols if x != target]:
+                rows.append({
+                    "变量": c,
+                    "角色": role_label(st.session_state.roles.get(c, "upstream")),
+                    "允许滞后下限": 1,
+                    "允许滞后上限": 60,
+                    "备注": "",
+                })
+            roles_df = pd.DataFrame(rows)
+            edited = st.data_editor(
+                roles_df,
+                use_container_width=True,
+                hide_index=True,
+                num_rows="fixed",
+                column_config={
+                    "角色": st.column_config.SelectboxColumn("角色", options=[x for x in role_options() if x not in {"目标"}], required=True),
+                    "允许滞后下限": st.column_config.NumberColumn("允许滞后下限(min)", min_value=0, step=1),
+                    "允许滞后上限": st.column_config.NumberColumn("允许滞后上限(min)", min_value=0, step=1),
+                    "备注": st.column_config.TextColumn("备注"),
+                },
+                key="roles_editor",
+            )
+
+            with st.expander("可选：上传工艺先验边表（CSV）", expanded=False):
+                st.caption("列建议：src,dst,lag_low,lag_high,edge_type,reason。不上传时，v2 图仅按角色约束生成。")
+                prior_file = st.file_uploader("工艺先验边表", type=["csv"], key="prior_csv")
+                if prior_file is not None:
+                    try:
+                        p = read_table(prior_file, prior_file.name)
+                        st.session_state.prior_edges = p.to_dict(orient="records")
+                        st.success(f"已读取 {len(p)} 条先验边")
+                    except Exception as e:
+                        st.warning(f"先验边表读取失败：{e}")
+                if st.session_state.prior_edges:
+                    st.dataframe(pd.DataFrame(st.session_state.prior_edges), use_container_width=True, height=180)
+
+            c1, c2, c3 = st.columns([1, 1, 2])
+            with c1:
+                if st.button("保存工艺先验", type="primary", use_container_width=True):
+                    roles = {}
+                    for _, r in edited.iterrows():
+                        k = role_key(r["角色"])
+                        if k != "unused":
+                            roles[r["变量"]] = k
+                    st.session_state.target = target
+                    st.session_state.roles = roles
+                    reset_analysis()
+                    st.success(f"已保存：目标 {target}，{len(roles)} 个变量有角色。")
+            with c2:
+                if st.button("重置为全部上游", use_container_width=True):
+                    st.session_state.roles = {c: "upstream" for c in num_cols if c != target}
+                    st.rerun()
+            with c3:
+                if st.session_state.roles:
+                    counts = pd.Series(list(st.session_state.roles.values())).value_counts()
+                    st.caption("角色分布：" + " · ".join(f"{role_label(k)} {v}" for k, v in counts.items()))
+
+            if st.session_state.roles:
+                st.divider()
+                if st.button("进入因果图构建", type="primary"):
+                    go(3)
+
+
+# ---------------------------------------------------------------------------
+# step 3: build evidence
+# ---------------------------------------------------------------------------
 
 elif step == 3:
-    st.subheader("③ 因果图构建：自动生成候选边")
-    st.markdown("系统根据目标变量、变量角色和默认滞后搜索范围生成候选边。工艺人员后续可以逐条修改。")
-    if not hasattr(st.session_state, "roles") or not st.session_state.roles:
-        st.warning("请先完成第②步工艺先验。")
+    st.subheader("③ 因果图构建：三法证据")
+    st.markdown(
+        '<div class="small-note">三种方法不是三张最终图，而是三条证据流。'
+        '先跑线性/v2，再按需跑神经；结果会保留在候选边表里，供工艺评审。</div>',
+        unsafe_allow_html=True,
+    )
+    df = st.session_state.raw_df
+    if df is None:
+        st.warning("请先在第①步加载数据。")
+    elif not st.session_state.roles:
+        st.warning("请先在第②步保存工艺先验。")
     else:
-        with st.form("build_form"):
-            max_lag = st.number_input("最大滞后（分钟）", min_value=1, max_value=240, value=60, step=1)
-            method = st.selectbox("建图方法", ["线性 Granger", "神经 Granger", "v2/工艺约束图", "三法并集"])
-            run = st.form_submit_button("开始构建因果图", use_container_width=True, type="primary")
-        if run:
-            target = st.session_state.target
-            roles = st.session_state.roles
-            rows = []
-            for src, role in roles.items():
-                if role in ["直接父节点", "上游变量"]:
-                    relation = "直接" if role == "直接父节点" else "间接/候选"
-                    rows.append({
-                        "边编号": f"E{len(rows)+1:03d}",
-                        "源变量": src,
-                        "目标变量": target,
-                        "边类型": "工艺",
-                        "关系": relation,
-                        "滞后下限": 1,
-                        "滞后上限": max_lag,
-                        "统计证据": "待计算",
-                        "评审状态": "待补充数据",
-                        "评审人": "",
-                        "评审时间": "",
-                        "工艺意见": ""
-                    })
-            st.session_state.edges = pd.DataFrame(rows)
-            st.success(f"已生成 {len(rows)} 条候选边。")
-            st.data_editor(st.session_state.edges, use_container_width=True, hide_index=True)
-            if st.button("进入工艺评审", type="primary"):
+        c1, c2, c3, c4 = st.columns(4)
+        with c1:
+            method = st.selectbox("建图方法", ["线性 Granger", "神经 Granger", "v2/工艺约束图", "三法证据"])
+        with c2:
+            freq_min = st.selectbox("重采样", [1, 5, 10], index=1,
+                                    format_func=lambda x: f"{x} min")
+        with c3:
+            max_lag = st.number_input("最大滞后（点数）", min_value=2, max_value=36, value=12, step=1,
+                                      help="真实滞后 = 点数 × 重采样分钟")
+        with c4:
+            highpass = st.selectbox("高通去漂移", [0, 5, 10, 20], index=2,
+                                    format_func=lambda x: "关闭" if x == 0 else f"{x} h")
+
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            folds = st.selectbox("交叉验证折数", [2, 3, 5], index=1)
+        with c2:
+            seeds = st.selectbox("神经 seed 数", [1, 2, 3], index=1)
+        with c3:
+            quick = st.checkbox("神经快速模式（少 epoch）", value=True)
+
+        st.caption(f"滞后窗口：{max_lag * freq_min} min；数据：{len(st.session_state.raw_df):,} 行。")
+
+        if st.button("运行分析", type="primary", use_container_width=True):
+            reset_analysis()
+            t0 = time.time()
+            try:
+                with st.status("正在准备数据…", expanded=True) as status:
+                    status.write("清洗、重采样、对齐…")
+                    prep = engine.prepare_data(
+                        df, target=st.session_state.target, time_col=st.session_state.time_col,
+                        freq_min=freq_min, highpass_hours=highpass,
+                        progress=status.write,
+                    )
+                    st.session_state.prep = prep
+                    st.session_state.quality = prep.quality
+                    status.write(f"有效样本：{len(prep.data):,} 行 × {len(prep.columns)} 列；hash={prep.data_hash[:20]}…")
+
+                    evidence_parts = []
+                    methods = []
+                    if method in {"线性 Granger", "v2/工艺约束图", "三法证据"}:
+                        status.write("运行线性条件 Granger…")
+                        focus = {st.session_state.target}
+                        focus |= {e.get("dst") for e in st.session_state.prior_edges
+                                  if e.get("dst") in prep.columns}
+                        status.write("边目标：主目标 + 先验路径中间变量（不是多个最终目标）")
+                        lin = engine.linear_granger(prep, max_lag=max_lag, folds=folds,
+                                                    focus_nodes=focus, progress=status.write)
+                        evidence_parts.append(lin)
+                        methods.append("linear")
+                    if method in {"神经 Granger", "三法证据"}:
+                        status.write("运行神经 Granger（MLP + 置换重要性）…")
+                        neu, metrics = engine.neural_granger(
+                            prep, max_lag=max_lag, folds=min(3, folds), seeds=seeds,
+                            epochs=80 if quick else 140, patience=10 if quick else 15,
+                            progress=status.write,
+                        )
+                        evidence_parts.append(neu)
+                        methods.append("neural")
+                        st.session_state["neural_metrics"] = metrics
+                    if method in {"v2/工艺约束图", "三法证据"}:
+                        status.write("运行 v2/工艺约束图…")
+                        lin_for_v2 = next((e for e in evidence_parts if len(e) and e.iloc[0]["method"] == "linear"), None)
+                        neu_for_v2 = next((e for e in evidence_parts if len(e) and e.iloc[0]["method"] == "neural"), None)
+                        v2 = engine.v2_process_graph(
+                            prep, st.session_state.roles, st.session_state.prior_edges,
+                            linear_evidence=lin_for_v2, neural_evidence=neu_for_v2,
+                            progress=status.write,
+                        )
+                        evidence_parts.append(v2)
+                        methods.append("v2")
+
+                    evidence = pd.concat(evidence_parts, ignore_index=True) if evidence_parts else pd.DataFrame()
+                    # The selected method must actually change the candidate graph.
+                    # Previously every method was unioned with the same prior edges,
+                    # which made linear / neural / v2 look identical.
+                    if method == "线性 Granger" and len(evidence):
+                        graph_evidence = evidence[evidence["method"] == "linear"]
+                        graph_prior = []
+                    elif method == "神经 Granger" and len(evidence):
+                        graph_evidence = evidence[evidence["method"] == "neural"]
+                        graph_prior = []
+                    elif method == "v2/工艺约束图" and len(evidence):
+                        graph_evidence = evidence[evidence["method"] == "v2"]
+                        graph_prior = st.session_state.prior_edges
+                    else:
+                        graph_evidence = evidence
+                        graph_prior = st.session_state.prior_edges
+                    candidate = engine.build_candidate_edges(
+                        prep, st.session_state.roles, graph_evidence,
+                        prior_edges=graph_prior,
+                        forbidden_edges=st.session_state.forbidden_edges,
+                    )
+                    st.session_state.evidence = evidence
+                    st.session_state.candidate = candidate
+                    st.session_state.last_methods = methods
+                    st.session_state.run_meta = {
+                        "method": method, "freq_min": freq_min, "max_lag": max_lag,
+                        "highpass_hours": highpass, "folds": folds, "seeds": seeds,
+                        "elapsed_sec": round(time.time() - t0, 1),
+                        "n_evidence": len(evidence), "n_candidate": len(candidate),
+                    }
+                    status.update(label=f"完成：{len(evidence)} 条证据，{len(candidate)} 条候选边，"
+                                        f"{time.time()-t0:.1f}s", state="complete")
+            except Exception as e:
+                st.exception(e)
+
+        if st.session_state.evidence is not None:
+            ev = st.session_state.evidence
+            cand = st.session_state.candidate
+            st.divider()
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("证据条数", len(ev))
+            m2.metric("候选边", len(cand))
+            m3.metric("目标", st.session_state.target)
+            m4.metric("耗时", f"{st.session_state.run_meta.get('elapsed_sec', 0)} s")
+
+            st.markdown("##### 候选因果图")
+            png = engine.draw_graph(cand, st.session_state.target, ROOT / "outputs" / "candidate_graph.png",
+                                    roles=st.session_state.roles,
+                                    title=f"{st.session_state.project_name} · {method}")
+            if png and png.exists():
+                st.image(str(png), use_container_width=True)
+                st.caption(f"当前图只展示「{method}」的证据；切换方法后需要重新点“运行分析”。")
+            else:
+                detail = getattr(engine, "LAST_DRAW_ERROR", "") or "matplotlib/networkx 未安装"
+                st.warning(f"图预览失败：{detail}")
+
+            tabs = st.tabs(["候选边", "证据明细", "数据质量"])
+            with tabs[0]:
+                if len(cand):
+                    show = cand[["edge_id", "src", "dst", "edge_type", "method_sources",
+                                "linear_score", "linear_stability", "neural_score", "lag_low", "lag_high", "importance"]].copy()
+                    show.columns = ["边编号", "源变量", "目标变量", "边类型", "证据来源",
+                                    "线性ΔR²", "线性稳定性", "神经ΔMSE", "滞后下限", "滞后上限", "重要性"]
+                    st.dataframe(show, use_container_width=True, hide_index=True, height=360)
+                else:
+                    st.info("没有候选边，请检查阈值或角色设置。")
+            with tabs[1]:
+                if len(ev):
+                    show = ev[["method", "src", "dst", "score", "stability", "lag_point", "lag_low", "lag_high", "p_value"]].copy()
+                    show.columns = ["方法", "源变量", "目标变量", "分数", "稳定性", "最佳滞后", "滞后下限", "滞后上限", "p值"]
+                    st.dataframe(show, use_container_width=True, hide_index=True, height=360)
+            with tabs[2]:
+                st.json(st.session_state.quality or {})
+
+            if len(cand) and st.button("进入工艺评审", type="primary"):
                 go(4)
 
-elif step == 4:
-    st.subheader("④ 工艺评审：填写意见与批注")
-    st.markdown("请逐条确认因果方向、滞后区间和工艺意见。意见会随图版本保存。")
-    if st.session_state.edges is None:
-        st.warning("请先在第③步构建因果图。")
-    else:
-        st.markdown("##### 逐条批注")
-        for i, row in st.session_state.edges.iterrows():
-            with st.expander(f"{row['边编号']}：{row['源变量']} → {row['目标变量']}"):
-                c1, c2, c3 = st.columns([2, 1, 1])
-                with c1:
-                    status = st.selectbox("评审状态", STATUSES, index=STATUSES.index(row["评审状态"]) if row["评审状态"] in STATUSES else 0, key=f"status_{i}")
-                with c2:
-                    lag_min = st.number_input("滞后下限", min_value=0, value=int(row["滞后下限"]), key=f"lmin_{i}")
-                with c3:
-                    lag_max = st.number_input("滞后上限", min_value=0, value=int(row["滞后上限"]), key=f"lmax_{i}")
-                reviewer = st.text_input("评审人", value=row["评审人"], key=f"rev_{i}")
-                comment = st.text_area("工艺意见 / 批注", value=row["工艺意见"], height=90, key=f"comment_{i}")
-                st.session_state.edges.at[i, "评审状态"] = status
-                st.session_state.edges.at[i, "滞后下限"] = lag_min
-                st.session_state.edges.at[i, "滞后上限"] = lag_max
-                st.session_state.edges.at[i, "评审人"] = reviewer
-                st.session_state.edges.at[i, "工艺意见"] = comment
-                st.session_state.edges.at[i, "评审时间"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+# ---------------------------------------------------------------------------
+# step 4: review
+# ---------------------------------------------------------------------------
+
+elif step == 4:
+    st.subheader("④ 工艺评审：逐条确认/修改")
+    cand = st.session_state.candidate
+    if cand is None or len(cand) == 0:
+        st.warning("请先在第③步生成候选边。")
+    else:
+        target_name = st.session_state.target
+        process = cand[cand["edge_type"] == "process"]
+        parent_edges = process[process["dst"] == target_name]
+        middle_edges = process[process["dst"] != target_name]
+        side_edges = cand[cand["edge_type"].isin(["downstream", "control"])]
+        c1, c2, c3, c4, c5 = st.columns([1.2, 1, 1, 1, 1])
+        with c1:
+            filt = st.selectbox("筛选", ["全部", "待评审", "已确认", "观察", "剔除", "补数据", "下游边", "控制边"])
+        with c2:
+            st.metric("候选边总数", len(cand))
+        with c3:
+            st.metric("指向目标的父节点边", len(parent_edges))
+        with c4:
+            st.metric("中间链路边", len(middle_edges))
+        with c5:
+            st.metric("下游/控制边", len(side_edges))
+        st.caption("候选边 = 指向目标的父节点边 + 中间链路边 + 下游/控制边；父节点边包含直接父节点和上游/间接父节点。")
+
+        show = cand.copy()
+        if filt != "全部":
+            show = show[show["review_status"] == filt]
+        show = show.reset_index(drop=True)
+        display = pd.DataFrame({
+            "边编号": show["edge_id"].astype(str),
+            "源变量": show["src"].astype(str),
+            "目标变量": show["dst"].astype(str),
+            "边类型": show["edge_type"].astype(str),
+            "关系": show["relationship"].fillna("").astype(str),
+            "线性ΔR²": pd.to_numeric(show["linear_score"], errors="coerce"),
+            "神经ΔMSE": pd.to_numeric(show["neural_score"], errors="coerce"),
+            "滞后下限": pd.to_numeric(show["lag_low"], errors="coerce"),
+            "滞后上限": pd.to_numeric(show["lag_high"], errors="coerce"),
+            "重要性": pd.to_numeric(show["importance"], errors="coerce"),
+            "评审状态": show["review_status"].fillna("待评审").astype(str),
+            "评审人": show["reviewer"].fillna("").astype(str),
+            "工艺意见": show["comment"].fillna("").astype(str),
+        })
+
+        st.markdown("##### 批量操作")
+        st.caption("先在上方筛选（例如“待评审”），再批量设置状态；批量只改状态和评审人，不改滞后。")
+        b1, b2, b3, b4 = st.columns([1.2, 1.2, 1.1, 0.9], vertical_alignment="bottom")
+        with b1:
+            batch_status = st.selectbox("批量设为", engine.REVIEW_LABELS, index=1, key="batch_status")
+        with b2:
+            batch_scope = st.selectbox("范围", ["当前筛选全部", "仅高置信候选"], key="batch_scope")
+        with b3:
+            batch_reviewer = st.text_input("批量评审人", key="batch_reviewer", placeholder="例如：工艺-张")
+        with b4:
+            apply_batch = st.button("批量应用", type="primary", use_container_width=True)
+        if apply_batch:
+            if batch_scope == "仅高置信候选":
+                target_name = st.session_state.target
+                chosen = show[
+                    (show["edge_type"] == "process")
+                    & (show["dst"] == target_name)
+                    & (pd.to_numeric(show["linear_score"], errors="coerce") >= 0.02)
+                    & (pd.to_numeric(show["linear_stability"], errors="coerce") >= 0.8)
+                ]
+            else:
+                chosen = show
+            if len(chosen) == 0:
+                st.warning("当前范围内没有可批量应用的边。")
+            else:
+                for eid in chosen["edge_id"].tolist():
+                    idx = cand.index[cand["edge_id"] == eid]
+                    if len(idx) == 0:
+                        continue
+                    i = idx[0]
+                    cand.at[i, "review_status"] = effective_review_status(
+                        str(cand.at[i, "edge_type"]), batch_status
+                    )
+                    if batch_reviewer.strip():
+                        cand.at[i, "reviewer"] = batch_reviewer.strip()
+                    cand.at[i, "review_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                st.session_state.candidate = cand
+                st.session_state.review_rev += 1
+                st.success(f"已批量设置 {len(chosen)} 条边为“{batch_status}”。")
+                save_state()
+                st.rerun()
+
+        with st.form("review_form"):
+            edited = st.data_editor(
+                display,
+                use_container_width=True,
+                hide_index=True,
+                num_rows="fixed",
+                column_config={
+                    "线性ΔR²": st.column_config.NumberColumn("线性ΔR²", format="%.4f", disabled=True),
+                    "神经ΔMSE": st.column_config.NumberColumn("神经ΔMSE", format="%.4f", disabled=True),
+                    "滞后下限": st.column_config.NumberColumn("滞后下限(min)", min_value=0, step=1),
+                    "滞后上限": st.column_config.NumberColumn("滞后上限(min)", min_value=0, step=1),
+                    "重要性": st.column_config.NumberColumn("重要性", format="%.4f", disabled=True),
+                    "评审状态": st.column_config.SelectboxColumn("评审状态", options=engine.REVIEW_LABELS, required=True),
+                    "评审人": st.column_config.TextColumn("评审人"),
+                    "工艺意见": st.column_config.TextColumn("工艺意见", width="large"),
+                },
+                key=f"review_editor_{st.session_state.review_rev}",
+            )
+            c1, c2, c3 = st.columns([1, 1, 2])
+            with c1:
+                save = st.form_submit_button("保存评审", type="primary", use_container_width=True)
+            with c2:
+                confirm_strong = st.form_submit_button("确认高置信", use_container_width=True)
+            with c3:
+                st.caption("“保存评审”只写回当前筛选表；未保存的修改不会生效。")
+
+        if save or confirm_strong:
+            target = st.session_state.target
+            for _, r in edited.iterrows():
+                idx = cand.index[cand["edge_id"] == r["边编号"]]
+                if len(idx) == 0:
+                    continue
+                i = idx[0]
+                if save:
+                    cand.at[i, "review_status"] = effective_review_status(
+                        str(cand.at[i, "edge_type"]), r["评审状态"]
+                    )
+                    cand.at[i, "lag_low"] = pd.to_numeric(r["滞后下限"], errors="coerce")
+                    cand.at[i, "lag_high"] = pd.to_numeric(r["滞后上限"], errors="coerce")
+                    cand.at[i, "reviewer"] = str(r["评审人"] or "")
+                    cand.at[i, "comment"] = str(r["工艺意见"] or "")
+                    cand.at[i, "review_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if confirm_strong:
+                    if (r["边类型"] == "process" and r["目标变量"] == target
+                            and pd.notna(r["线性ΔR²"]) and float(r["线性ΔR²"]) >= 0.02
+                            and pd.notna(r["线性稳定性"]) and float(r["线性稳定性"]) >= 0.8):
+                        cand.at[i, "review_status"] = "已确认"
+            st.session_state.candidate = cand
+            st.session_state.review_rev += 1
+            st.success("已保存。刷新表格后可继续修改。")
+            save_state()
+            st.rerun()
+
+        st.divider()
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("保存评审意见", type="primary", use_container_width=True):
-                st.session_state.step = 3
-                st.success("评审意见已保存，返回因果图构建步骤。")
-                st.rerun()
-        with c2:
-            if st.button("继续校验锁定", use_container_width=True):
+            if st.button("进入校验锁定", type="primary", use_container_width=True):
                 go(5)
+        with c2:
+            if st.button("返回修改候选图", use_container_width=True):
+                go(3)
+
+
+# ---------------------------------------------------------------------------
+# step 5: validate / lock
+# ---------------------------------------------------------------------------
 
 elif step == 5:
-    st.subheader("⑤ 校验锁定")
-    st.markdown("检查图是否满足工艺约束、滞后区间和 DAG 要求。")
-    if st.session_state.edges is None:
-        st.warning("请先完成评审。")
+    st.subheader("⑤ 校验与锁定")
+    cand = st.session_state.candidate
+    prep = st.session_state.prep
+    if cand is None or prep is None:
+        st.warning("请先完成第③步建图。")
     else:
-        if st.button("校验并锁定", type="primary", use_container_width=True):
-            issues = []
-            df = st.session_state.edges
-            if ((df["评审状态"] == "已确认") | (df["评审状态"] == "专家覆盖")).sum() == 0:
-                issues.append("没有已确认或专家覆盖的因果边。")
-            bad_lag = df[df["滞后下限"] > df["滞后上限"]]
-            if not bad_lag.empty:
-                issues.append("存在滞后下限大于上限的边。")
-            if st.session_state.roles:
-                for src, role in st.session_state.roles.items():
-                    if role == "下游变量":
-                        bad = df[(df["源变量"] == src) & (df["评审状态"].isin(["已确认", "专家覆盖"]))]
-                        if not bad.empty:
-                            issues.append(f"下游变量 {src} 不应作为已确认父节点。")
+        if st.button("运行校验", type="primary", use_container_width=True):
+            with st.spinner("正在检查 DAG、禁止边、下游/控制父节点和滞后区间…"):
+                issues = engine.validate_graph(cand, prep, st.session_state.roles, st.session_state.forbidden_edges)
             st.session_state.validation = issues
-        if st.session_state.validation is None:
-            st.info("尚未校验。")
-        elif st.session_state.validation:
-            st.error("未通过：" + "；".join(st.session_state.validation))
+            st.session_state.validation_done = True
+            st.toast(f"校验完成：{len(issues)} 条问题/提示")
+        issues = st.session_state.validation or []
+        errors = [x for x in issues if x["level"] == "error"]
+        warnings = [x for x in issues if x["level"] == "warning"]
+        if not st.session_state.validation_done:
+            st.info("尚未校验。点击上方“运行校验”后会显示阻断项和提示项。")
+        elif errors:
+            st.error(f"发现 {len(errors)} 个阻断问题：")
+            for x in errors:
+                st.write(f"- `{x['code']}` {x['message']}")
+            if warnings:
+                st.warning(f"另有 {len(warnings)} 个提示：")
+                for x in warnings[:20]:
+                    st.write(f"- `{x['code']}` {x['message']}")
+        elif warnings:
+            st.warning(f"无阻断问题，但有 {len(warnings)} 个提示：")
+            for x in warnings[:20]:
+                st.write(f"- `{x['code']}` {x['message']}")
+            st.success("校验通过：可以锁定，建议先确认上述提示。")
         else:
-            st.success("校验通过，可以导出。")
+            st.success("校验通过：0 个阻断、0 个提示，可以锁定。")
+
+        active = cand[cand["review_status"].isin(["已确认", "专家覆盖"])]
+        confirmed_process = active[active["edge_type"] == "process"]
+        confirmed_parents = confirmed_process[confirmed_process["dst"] == st.session_state.target]
+        confirmed_middle = confirmed_process[confirmed_process["dst"] != st.session_state.target]
+        confirmed_side = active[active["edge_type"].isin(["downstream", "control"])]
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("已确认 process 边", len(confirmed_process))
+        m2.metric("其中指向目标的父节点", len(confirmed_parents))
+        m3.metric("中间链路边", len(confirmed_middle))
+        m4.metric("下游/控制边", len(confirmed_side))
+
+        can_lock = st.session_state.validation_done and len(active) > 0 and not errors
+        if st.button("锁定图版本并导出", type="primary", disabled=not can_lock, use_container_width=True):
+            version = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            run_dir = engine.make_dated_run_dir(DATA_STORE)
+            files = engine.export_graph(
+                prep, cand, st.session_state.roles, run_dir,
+                graph_id=st.session_state.project_name or "causal_graph",
+                version=version,
+                missing_nodes=st.session_state.missing_nodes,
+                manifest_extra={"methods": st.session_state.last_methods,
+                                "run_meta": st.session_state.run_meta},
+            )
+            st.session_state.run_dir = str(run_dir)
+            st.session_state.locked = True
+            st.success(f"已锁定：{run_dir.name}")
+            st.caption("已生成因果图、parents.csv、model_inputs.json 和审计文件。")
+
+        if st.session_state.locked and st.session_state.run_dir:
+            st.divider()
+            st.markdown("##### 锁定结果")
+            run_dir = Path(st.session_state.run_dir)
+            if (run_dir / "parents.csv").exists():
+                parents = pd.read_csv(run_dir / "parents.csv")
+                st.dataframe(localize_parent_table(parents), use_container_width=True)
+                st.caption("中文预览；下载的 parents.csv 仍保留英文字段名，供模型直接读取。")
+            if st.button("进入模型导出", type="primary"):
+                go(6)
+
+
+# ---------------------------------------------------------------------------
+# step 6: export
+# ---------------------------------------------------------------------------
 
 elif step == 6:
     st.subheader("⑥ 模型导出")
-    st.markdown("导出版本化因果图、父节点清单和评审记录，供时序模型训练使用。")
-    if st.session_state.edges is None:
-        st.warning("请先完成校验。")
+    run_dir = Path(st.session_state.run_dir) if st.session_state.run_dir else None
+    if not run_dir or not run_dir.exists():
+        st.warning("请先在第⑤步锁定图版本。")
     else:
-        version = st.text_input("版本号", value=f"v{len(st.session_state.versions)+1}")
-        if st.button("生成导出文件", type="primary", use_container_width=True):
-            run_dir = RUNS / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{version}"
-            run_dir.mkdir(parents=True, exist_ok=True)
-            edges = st.session_state.edges
-            graph = {
-                "graph_id": "user_uploaded_causal_graph",
-                "version": version,
-                "created_at": datetime.now().isoformat(timespec="seconds"),
-                "target": st.session_state.get("target"),
-                "nodes": [
-                    {"tag": c, "role": "target" if c == st.session_state.get("target") else st.session_state.get("roles", {}).get(c, "unused")}
-                    for c in (st.session_state.data_df.columns if st.session_state.data_df is not None else [])
-                ],
-                "edges": edges.to_dict(orient="records"),
-                "missing_nodes": []
-            }
-            (run_dir / "causal_graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=2), encoding="utf-8")
-            edges.to_csv(run_dir / "edges.csv", index=False, encoding="utf-8-sig")
-            st.session_state.versions.append(version)
-            st.success(f"已导出到 {run_dir}")
-            st.download_button("下载 causal_graph.json", json.dumps(graph, ensure_ascii=False, indent=2), file_name="causal_graph.json")
-            st.download_button("下载 edges.csv", edges.to_csv(index=False).encode("utf-8-sig"), file_name="edges.csv")
+        st.success(f"当前版本：{run_dir.name}")
+        parents_path = run_dir / "parents.csv"
+        model_inputs_path = run_dir / "model_inputs.json"
+        c1, c2, c3 = st.columns(3)
+        c1.metric("因果父节点", len(pd.read_csv(parents_path)) if parents_path.exists() else 0)
+        c2.metric("输出目录", run_dir.name)
+        c3.metric("图版本", "已锁定")
+
+        if (run_dir / "graph.png").exists():
+            st.markdown("##### 因果图")
+            st.image(str(run_dir / "graph.png"), use_container_width=True)
+
+        with st.expander("给模型训练：parents.csv / model_inputs.json（展开查看）", expanded=False):
+            st.caption("训练只需要这两个文件；不展开不影响下载完整结果包。")
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("**parents.csv**")
+                st.caption("父节点 + 滞后窗口；训练脚本直接读这一张表。")
+                with st.container(height=330, border=True):
+                    if parents_path.exists():
+                        parents = pd.read_csv(parents_path)
+                        st.dataframe(localize_parent_table(parents).head(10),
+                                     use_container_width=True, hide_index=True, height=280)
+            with c2:
+                st.markdown("**model_inputs.json**")
+                st.caption("区分“因果父节点”和“预测特征”；推荐模型读取。")
+                with st.container(height=330, border=True):
+                    if model_inputs_path.exists():
+                        mi = json.loads(model_inputs_path.read_text(encoding="utf-8"))
+                        cp = mi.get("causal_parents", []) or []
+                        pf = mi.get("predictive_features", []) or []
+                        st.write("因果父节点：" + ("、".join(cp) if cp else "无"))
+                        if pf:
+                            pdf = pd.DataFrame(pf).rename(columns={"tag": "变量", "usage": "用途", "reason": "原因"})
+                            st.dataframe(pdf, use_container_width=True, hide_index=True, height=150)
+
+            b1, b2 = st.columns(2)
+            with b1:
+                if parents_path.exists():
+                    st.download_button("下载 parents.csv", parents_path.read_bytes(),
+                                       file_name="parents.csv", key="dl_parents_main", use_container_width=True)
+            with b2:
+                if model_inputs_path.exists():
+                    st.download_button("下载 model_inputs.json", model_inputs_path.read_bytes(),
+                                       file_name="model_inputs.json", key="dl_model_inputs_main", use_container_width=True)
+
+        # one-click package
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in run_dir.rglob("*"):
+                if f.is_file():
+                    z.write(f, f.relative_to(run_dir))
+        st.download_button(
+            "下载完整结果包（zip）",
+            buf.getvalue(),
+            file_name=f"{run_dir.name}_因果图结果.zip",
+            mime="application/zip",
+            use_container_width=True,
+        )
+
+        with st.expander("审计 / 排查文件（一般不用看）", expanded=False):
+            st.caption("这些是完整边表、元数据和图结构，用于复现、审计或开发排查。")
+            for name in ["edges.csv", "edges_confirmed.csv", "manifest.json", "causal_graph.json"]:
+                p = run_dir / name
+                if not p.exists():
+                    continue
+                st.markdown(f"**{name}**")
+                if name in {"edges.csv", "edges_confirmed.csv"}:
+                    df = localize_table(pd.read_csv(p), EDGE_COLS_CN)
+                    st.dataframe(df.head(10), use_container_width=True, hide_index=True, height=180)
+                elif name == "manifest.json":
+                    m = json.loads(p.read_text(encoding="utf-8"))
+                    st.write(f"目标：{m.get('target', '—')}；候选边：{m.get('n_edges', '—')}；"
+                             f"已确认：{m.get('n_confirmed', '—')}；数据 hash：{str(m.get('data_hash', '—'))[:18]}…")
+                else:
+                    g = json.loads(p.read_text(encoding="utf-8"))
+                    st.write(f"图版本：{g.get('version', '—')}；节点：{len(g.get('nodes', []))}；"
+                             f"边：{len(g.get('edges', []))}；目标：{g.get('target', '—')}")
+                st.download_button(f"下载 {name}", p.read_bytes(), file_name=name, key=f"dl_audit_{name}")
+
+        st.info("训练只需要 parents.csv 或 model_inputs.json；edges.csv / manifest.json 不用给模型。")
+
+
+# ---------------------------------------------------------------------------
+# step 7: feedback
+# ---------------------------------------------------------------------------
 
 elif step == 7:
     st.subheader("⑦ 训练反馈")
-    st.markdown("后续可接入模型训练结果、逐边消融和误差工况分析。")
-    st.info("当前版本预留训练反馈入口。")
+    st.markdown("把模型指标、逐边消融和下一轮建议挂到当前图版本上；反馈只生成评审建议，不自动改图。")
+    if st.session_state.get("workflow_done"):
+        st.success("流程已完成：因果图已锁定并导出。")
+        done_dir = Path(st.session_state.run_dir) if st.session_state.run_dir else None
+        if done_dir and done_dir.exists():
+            c1, c2, c3 = st.columns(3)
+            c1.metric("输出目录", done_dir.name)
+            c2.metric("因果父节点", len(pd.read_csv(done_dir / "parents.csv")) if (done_dir / "parents.csv").exists() else 0)
+            c3.metric("图版本", "已锁定")
+            st.caption(f"文件位置：`{done_dir}`")
+            if (done_dir / "graph.png").exists():
+                st.image(str(done_dir / "graph.png"), use_container_width=True)
+        st.info("如需修改图，请回到第④步重新评审；当前锁定版本不会变。")
+        st.divider()
+    elif st.session_state.get("finish_error"):
+        st.error("还没有锁定图版本。请先在第⑤步完成校验并锁定，再点“完成”。")
+
+    run_dir = Path(st.session_state.run_dir) if st.session_state.run_dir else None
+    if not run_dir or not run_dir.exists():
+        st.warning("请先在第⑤步锁定一个图版本，再录入训练反馈。")
+        st.info("锁定后会生成 parents.csv / model_inputs.json，训练脚本可以直接读取。")
+    else:
+        st.success(f"当前图版本：{run_dir.name}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("版本目录", run_dir.name)
+        c2.metric("已确认父节点", int(len(pd.read_csv(run_dir / "parents.csv"))) if (run_dir / "parents.csv").exists() else 0)
+        manifest = {}
+        if (run_dir / "manifest.json").exists():
+            try:
+                manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        c3.metric("数据 hash", str(manifest.get("data_hash", "—"))[:18] + "…")
+
+        parents_path = run_dir / "parents.csv"
+        if parents_path.exists():
+            with st.expander("当前因果父节点（展开查看）", expanded=False):
+                parents_df = pd.read_csv(parents_path)
+                st.dataframe(localize_parent_table(parents_df), use_container_width=True, height=220)
+                st.caption("中文预览；下载的 parents.csv 仍保留英文字段名。")
+
+        st.caption("模型指标 / 逐边消融：需要时展开上传。")
+        metrics_df = None
+        ablation_df = None
+        with st.expander("上传模型结果（可选，不是模型权重）（展开查看）", expanded=False):
+            st.markdown("##### 上传模型结果（可选，不是模型权重）")
+            st.caption(
+                "这里上传的是时序模型训练完之后的评估结果，用来判断“哪条因果边真的有用”。"
+                "没有训练结果就留空，只写下面的文字结论也可以。"
+            )
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("**① 模型指标 CSV**")
+                st.markdown(
+                    '<div class="upload-help">每行一个模型 / 预测步长；建议列：'
+                    '<code>model, horizon_min, r2, mae, rmse, note</code>。</div>',
+                    unsafe_allow_html=True,
+                )
+                tmpl1 = ROOT / "templates" / "model_metrics_template.csv"
+                if tmpl1.exists():
+                    st.download_button("下载模型指标模板", tmpl1.read_bytes(),
+                                       file_name="model_metrics_template.csv", key="fb_tmpl_metrics")
+                metrics_file = st.file_uploader("上传模型指标 CSV", type=["csv"], key="fb_metrics")
+            with c2:
+                st.markdown("**② 逐边消融 CSV**")
+                st.markdown(
+                    '<div class="upload-help">每行一条边 / 一次消融；'
+                    '<code>delta = full_value - ablated_value</code>，正数表示该边有帮助。</div>',
+                    unsafe_allow_html=True,
+                )
+                tmpl2 = ROOT / "templates" / "edge_ablation_template.csv"
+                if tmpl2.exists():
+                    st.download_button("下载逐边消融模板", tmpl2.read_bytes(),
+                                       file_name="edge_ablation_template.csv", key="fb_tmpl_ablation")
+                ablation_file = st.file_uploader("上传逐边消融 CSV", type=["csv"], key="fb_ablation")
+
+            metrics_df = None
+            ablation_df = None
+            if metrics_file is not None:
+                try:
+                    metrics_df = read_table(metrics_file, metrics_file.name)
+                    st.caption(f"模型指标：{len(metrics_df)} 行 × {len(metrics_df.columns)} 列")
+                    st.dataframe(metrics_df, use_container_width=True, height=220)
+                    num = metrics_df.select_dtypes(include="number")
+                    if len(num.columns) and len(metrics_df.columns) >= 2:
+                        try:
+                            st.line_chart(metrics_df.set_index(metrics_df.columns[0])[num.columns])
+                        except Exception:
+                            pass
+                except Exception as e:
+                    st.error(f"模型指标读取失败：{e}")
+            if ablation_file is not None:
+                try:
+                    ablation_df = read_table(ablation_file, ablation_file.name)
+                    st.caption(f"逐边消融：{len(ablation_df)} 行 × {len(ablation_df.columns)} 列")
+                    st.dataframe(ablation_df, use_container_width=True, height=220)
+                    if "edge_id" in ablation_df.columns and "delta" in ablation_df.columns:
+                        try:
+                            st.bar_chart(ablation_df.set_index("edge_id")["delta"])
+                        except Exception:
+                            pass
+                except Exception as e:
+                    st.error(f"逐边消融读取失败：{e}")
+
+        comment = st.text_area("本轮结论 / 下一轮建议", height=110,
+                               placeholder="例如：FIC1009→TIC1025 消融后 R² 下降 0.01，建议保留；FT1004A 去掉后无变化，建议观察。")
+        if st.button("保存反馈并生成下一轮建议", type="primary", use_container_width=True):
+            feedback_dir = run_dir / "feedback"
+            feedback_dir.mkdir(exist_ok=True)
+            if metrics_df is not None:
+                metrics_df.to_csv(feedback_dir / "model_metrics.csv", index=False, encoding="utf-8-sig")
+            if ablation_df is not None:
+                ablation_df.to_csv(feedback_dir / "edge_ablation.csv", index=False, encoding="utf-8-sig")
+            summary = [
+                "# 模型反馈与下一轮图评审建议",
+                "",
+                f"- 图版本：{run_dir.name}",
+                f"- 目标：{manifest.get('target', st.session_state.target)}",
+                f"- 数据 hash：{manifest.get('data_hash', '')}",
+                f"- 记录时间：{datetime.now().isoformat(timespec='seconds')}",
+                "",
+                "## 本轮结论",
+                comment.strip() or "（未填写）",
+                "",
+                "## 附件",
+                "- model_metrics.csv" if metrics_df is not None else "- 未上传模型指标",
+                "- edge_ablation.csv" if ablation_df is not None else "- 未上传逐边消融",
+                "",
+                "> 反馈只作为下一轮评审输入，不自动修改已锁定的图。",
+            ]
+            (feedback_dir / "feedback_summary.md").write_text("\n".join(summary), encoding="utf-8")
+            st.success(f"反馈已保存：{feedback_dir}")
+            for name in ["model_metrics.csv", "edge_ablation.csv", "feedback_summary.md"]:
+                fp = feedback_dir / name
+                if fp.exists():
+                    st.download_button(f"下载 {name}", fp.read_bytes(), file_name=name, key=f"fb_dl_{name}")
+
 
 st.divider()
 left, middle, right = st.columns([1, 1, 4])
 with left:
-    st.button("上一步", on_click=lambda: go(max(1, st.session_state.step-1)), use_container_width=True)
+    st.button("上一步", on_click=lambda: go(max(1, st.session_state.step - 1)), use_container_width=True)
 with middle:
-    st.button("下一步", on_click=lambda: go(min(7, st.session_state.step+1)), use_container_width=True, type="primary")
+    if step == 7:
+        if st.session_state.get("workflow_done"):
+            st.button("已完成", disabled=True, use_container_width=True, type="primary")
+        else:
+            st.button("完成", on_click=complete_workflow, use_container_width=True, type="primary")
+    else:
+        st.button("下一步", on_click=lambda: go(min(7, st.session_state.step + 1)), use_container_width=True, type="primary")
 with right:
-    st.write(f"当前步骤：{STEPS[step-1]}")
+    st.caption(f"当前步骤：{STEPS[st.session_state.step - 1]}")
+
+# Persist the current local session so a browser refresh can resume it.
+save_state()

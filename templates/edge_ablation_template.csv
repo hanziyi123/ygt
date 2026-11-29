@@ -1,0 +1,5 @@
+edge_id,src,dst,variant,metric,full_value,ablated_value,delta,note
+E001,TIC1285,LIC1019B,remove_parent,r2,0.870,0.850,0.020,去掉后R2下降，说明该边有帮助
+E002,PIC1023,LIC1019B,remove_parent,r2,0.870,0.868,0.002,去掉后几乎无变化，建议观察
+E004,FT1040,LIC1019B,remove_parent,r2,0.870,0.862,0.008,弱正向贡献
+E010,LIC1019B,FT1037,remove_feature,r2,0.870,0.840,0.030,下游特征，预测有用但不作因果父节点
