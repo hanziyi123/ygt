@@ -44,11 +44,37 @@ LIC1019B 只是内置示例项目，代码路径不绑定具体装置；任意�
 
 ## 启动
 
+### 演示 / 单机（推荐）
+
+双击：
+
+```text
+start_demo.bat
+```
+
+会自动启动服务并打开：
+
+```text
+http://127.0.0.1:8502
+```
+
+关闭 `causalflow-server` 窗口即可停止服务。
+
+### 手动启动
+
 ```bash
 cd causalflow_mvp
 pip install -r requirements.txt
 python -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
 ```
+
+### 局域网访问
+
+```bash
+python -m streamlit run streamlit_app.py --server.port 8502 --server.address 0.0.0.0 --server.headless true
+```
+
+其他人访问 `http://你的局域网IP:8502`，需要本机常开并放行防火墙端口。
 
 ## 目录结构
 
