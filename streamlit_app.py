@@ -1206,9 +1206,11 @@ elif step == 6:
                                        file_name="model_inputs.json", key="dl_model_inputs_main", use_container_width=True)
 
             st.divider()
-            st.markdown("**model_ready.json**")
-            st.caption("给 TimesFM / Chronos：目标、协变量、滞后步数；context/horizon 由模型实验配置填写。")
-            if model_ready_path.exists():
+            st.markdown("**给大模型（TimesFM / Chronos）**")
+            st.caption("model_ready.json 是通用配置；选择目标模型后，生成对应输入包。")
+            if not model_ready_path.exists():
+                st.warning("当前版本没有 model_ready.json。请用新版本重新锁定一次。")
+            else:
                 mr = json.loads(model_ready_path.read_text(encoding="utf-8"))
                 c1, c2, c3 = st.columns(3)
                 c1.metric("协变量数", mr.get("n_covariates", 0))
@@ -1221,12 +1223,7 @@ elif step == 6:
                 st.download_button("下载 model_ready.json", model_ready_path.read_bytes(),
                                    file_name="model_ready.json", key="dl_model_ready_main", use_container_width=True)
 
-            st.divider()
-            st.markdown("**导出大模型输入包（TimesFM / Chronos）**")
-            st.caption("只生成模型输入，不跑模型；输出到当前版本目录的 large_model_inputs/。")
-            if not model_ready_path.exists():
-                st.warning("当前版本没有 model_ready.json。请用新版本重新锁定一次。")
-            else:
+                st.markdown("**生成模型输入包**")
                 pkg_target = st.radio(
                     "输出给哪个模型",
                     ["TimesFM-3", "Chronos-2", "两者都要"],
