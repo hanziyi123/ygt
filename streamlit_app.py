@@ -1172,11 +1172,9 @@ elif step == 6:
             st.image(str(run_dir / "graph.png"), use_container_width=True)
 
         with st.expander("给模型训练：parents.csv / model_inputs.json / model_ready.json（展开查看）", expanded=False):
-            st.caption("时序小模型读 parents.csv / model_inputs.json；TimesFM / Chronos 读 model_ready.json。")
             c1, c2 = st.columns(2)
             with c1:
                 st.markdown("**parents.csv**")
-                st.caption("父节点 + 滞后窗口；训练脚本直接读这一张表。")
                 with st.container(height=330, border=True):
                     if parents_path.exists():
                         parents = pd.read_csv(parents_path)
@@ -1184,7 +1182,6 @@ elif step == 6:
                                      use_container_width=True, hide_index=True, height=280)
             with c2:
                 st.markdown("**model_inputs.json**")
-                st.caption("区分“因果父节点”和“预测特征”；推荐模型读取。")
                 with st.container(height=330, border=True):
                     if model_inputs_path.exists():
                         mi = json.loads(model_inputs_path.read_text(encoding="utf-8"))
@@ -1207,7 +1204,6 @@ elif step == 6:
 
             st.divider()
             st.markdown("**给大模型（TimesFM / Chronos）**")
-            st.caption("选择目标模型后直接生成输入包；model_ready.json 已包含在包内，不再单独下载。")
             if not model_ready_path.exists():
                 st.warning("当前版本没有 model_ready.json。请用新版本重新锁定一次。")
             else:
