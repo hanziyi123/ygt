@@ -1057,13 +1057,81 @@ def export_graph(
     graph_png = draw_graph(active, prep.target, out / "graph.png",
                            roles=roles, title=f"{graph_id} · {version}")
 
+    # model_ready.json: direct input config for TimesFM / Chronos style models.
+    # Covariates = confirmed causal parents of the target, sorted by importance,
+    # with lag windows rescaled to the data's sampling frequency.
+    channels = list(prep.columns)
+    confirmed_parents = causal[causal["dst"] == prep.target].copy()
+    if len(confirmed_parents):
+        confirmed_parents["_w"] = confirmed_parents.get("importance", 0.0)
+        confirmed_parents = confirmed_parents.sort_values("_w", ascending=False)
+    covariates = []
+    for _, r in confirmed_parents.iterrows():
+        lag_low = r.get("lag_low")
+        lag_high = r.get("lag_high")
+        cov = {
+            "tag": r["src"],
+            "index": channels.index(r["src"]) if r["src"] in channels else None,
+            "role": roles.get(r["src"], "upstream"),
+            "usage": "causal_parent",
+            "weight": safe_float(r.get("importance"), 0.0),
+            "weight_source": r.get("importance_source", ""),
+            "lag_low_min": safe_float(lag_low) if pd.notna(lag_low) else None,
+            "lag_high_min": safe_float(lag_high) if pd.notna(lag_high) else None,
+            "lag_low_steps": None,
+            "lag_high_steps": None,
+        }
+        # steps at the data's own frequency (e.g. 1-min data: steps == minutes)
+        step = max(1, prep.freq_min)
+        if cov["lag_low_min"] is not None:
+            cov["lag_low_steps"] = int(max(1, round(cov["lag_low_min"] / step)))
+        if cov["lag_high_min"] is not None:
+            cov["lag_high_steps"] = int(max(1, round(cov["lag_high_min"] / step)))
+        if cov["lag_high_steps"] is None and cov["lag_low_steps"] is not None:
+            cov["lag_high_steps"] = cov["lag_low_steps"]
+        covariates.append(cov)
+
+    # predictive features: downstream/control use dst; observed edges use src
+    pred_rows: list[dict[str, Any]] = []
+    for _, r in downstream.iterrows():
+        pred_rows.append({"tag": r["dst"], "usage": "predictive_feature",
+                          "reason": "下游变量，可辅助预测但不作因果解释"})
+    for _, r in control.iterrows():
+        pred_rows.append({"tag": r["dst"], "usage": "predictive_feature",
+                          "reason": "控制变量，只作预测特征"})
+    for _, r in active[active["review_status"] == "观察"].iterrows():
+        pred_rows.append({"tag": r["src"], "usage": "predictive_feature",
+                          "reason": "观察边，暂不作强因果"})
+    predictive = pd.DataFrame(pred_rows).drop_duplicates("tag").to_dict(orient="records") if pred_rows else []
+
+    model_ready = {
+        "target": prep.target,
+        "target_index": channels.index(prep.target),
+        "channels": channels,
+        "graph_version": version,
+        "data_hash": prep.data_hash,
+        "freq_min": prep.freq_min,
+        "context_minutes": None,
+        "horizon_minutes": None,
+        "n_covariates": len(covariates),
+        "covariates": covariates,
+        "predictive_features": predictive,
+        "usage_note": "covariates 仅用历史值(past_only)；lag_*_steps 按 freq_min 换算；"
+                      "context_minutes/horizon_minutes 由模型实验配置填写；"
+                      "长上下文模型不要因 lag 截短 context，图只负责选通道和定最小历史。",
+    }
+    model_ready_path = out / "model_ready.json"
+    model_ready_path.write_text(json.dumps(sanitize_json(model_ready), ensure_ascii=False, indent=2),
+                                encoding="utf-8")
+
     manifest = {
         "run_id": out.name, "graph_id": graph_id, "version": version,
         "created_at": now_iso(), "target": prep.target,
         "data_hash": prep.data_hash, "code_hash": code_hash(),
         "quality": prep.quality,
         "n_edges": int(len(edges)), "n_confirmed": int(len(active)),
-        "files": ["causal_graph.json", "parents.csv", "model_inputs.json", "edges.csv", "edges_confirmed.csv"]
+        "files": ["causal_graph.json", "parents.csv", "model_inputs.json", "model_ready.json",
+                  "edges.csv", "edges_confirmed.csv"]
                  + (["graph.png"] if graph_png else []),
     }
     if manifest_extra:
@@ -1071,7 +1139,8 @@ def export_graph(
     (out / "manifest.json").write_text(json.dumps(sanitize_json(manifest), ensure_ascii=False, indent=2),
                                         encoding="utf-8")
     result = {"graph": graph_path, "parents": out / "parents.csv",
-              "model_inputs": out / "model_inputs.json", "edges": out / "edges.csv",
+              "model_inputs": out / "model_inputs.json", "model_ready": model_ready_path,
+              "edges": out / "edges.csv",
               "confirmed": out / "edges_confirmed.csv", "manifest": out / "manifest.json"}
     if graph_png:
         result["graph_png"] = graph_png

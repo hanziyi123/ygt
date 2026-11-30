@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import pickle
 import time
 import zipfile
@@ -21,7 +22,7 @@ import engine
 
 ROOT = Path(__file__).resolve().parent
 DATA_STORE = Path(r"D:\加氢裂化\数据储存")
-STATE_DIR = ROOT / ".state"
+STATE_DIR = Path(os.environ.get("CAUSALFLOW_STATE_DIR", str(ROOT / ".state")))
 STATE_FILE = STATE_DIR / "current_session.json"
 CAND_PKL = STATE_DIR / "candidate.pkl"
 EV_PKL = STATE_DIR / "evidence.pkl"
@@ -1072,6 +1073,7 @@ elif step == 6:
         st.success(f"当前版本：{run_dir.name}")
         parents_path = run_dir / "parents.csv"
         model_inputs_path = run_dir / "model_inputs.json"
+        model_ready_path = run_dir / "model_ready.json"
         c1, c2, c3 = st.columns(3)
         c1.metric("因果父节点", len(pd.read_csv(parents_path)) if parents_path.exists() else 0)
         c2.metric("输出目录", run_dir.name)
@@ -1081,8 +1083,8 @@ elif step == 6:
             st.markdown("##### 因果图")
             st.image(str(run_dir / "graph.png"), use_container_width=True)
 
-        with st.expander("给模型训练：parents.csv / model_inputs.json（展开查看）", expanded=False):
-            st.caption("训练只需要这两个文件；不展开不影响下载完整结果包。")
+        with st.expander("给模型训练：parents.csv / model_inputs.json / model_ready.json（展开查看）", expanded=False):
+            st.caption("时序小模型读 parents.csv / model_inputs.json；TimesFM / Chronos 读 model_ready.json。")
             c1, c2 = st.columns(2)
             with c1:
                 st.markdown("**parents.csv**")
@@ -1114,6 +1116,22 @@ elif step == 6:
                 if model_inputs_path.exists():
                     st.download_button("下载 model_inputs.json", model_inputs_path.read_bytes(),
                                        file_name="model_inputs.json", key="dl_model_inputs_main", use_container_width=True)
+
+            st.divider()
+            st.markdown("**model_ready.json**")
+            st.caption("给 TimesFM / Chronos：目标、协变量、滞后步数；context/horizon 由模型实验配置填写。")
+            if model_ready_path.exists():
+                mr = json.loads(model_ready_path.read_text(encoding="utf-8"))
+                c1, c2, c3 = st.columns(3)
+                c1.metric("协变量数", mr.get("n_covariates", 0))
+                c2.metric("采样频率", f"{mr.get('freq_min', '—')} min")
+                c3.metric("图版本", mr.get("graph_version", "—"))
+                cov = pd.DataFrame(mr.get("covariates", []))
+                if len(cov):
+                    cols = [c for c in ["tag", "index", "role", "weight", "lag_low_steps", "lag_high_steps"] if c in cov.columns]
+                    st.dataframe(cov[cols], use_container_width=True, hide_index=True, height=220)
+                st.download_button("下载 model_ready.json", model_ready_path.read_bytes(),
+                                   file_name="model_ready.json", key="dl_model_ready_main", use_container_width=True)
 
         # one-click package
         buf = io.BytesIO()
