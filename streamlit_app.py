@@ -1207,7 +1207,7 @@ elif step == 6:
 
             st.divider()
             st.markdown("**给大模型（TimesFM / Chronos）**")
-            st.caption("model_ready.json 是通用配置；选择目标模型后，生成对应输入包。")
+            st.caption("选择目标模型后直接生成输入包；model_ready.json 已包含在包内，不再单独下载。")
             if not model_ready_path.exists():
                 st.warning("当前版本没有 model_ready.json。请用新版本重新锁定一次。")
             else:
@@ -1216,14 +1216,12 @@ elif step == 6:
                 c1.metric("协变量数", mr.get("n_covariates", 0))
                 c2.metric("采样频率", f"{mr.get('freq_min', '—')} min")
                 c3.metric("图版本", mr.get("graph_version", "—"))
-                cov = pd.DataFrame(mr.get("covariates", []))
-                if len(cov):
-                    cols = [c for c in ["tag", "index", "role", "weight", "lag_low_steps", "lag_high_steps"] if c in cov.columns]
-                    st.dataframe(cov[cols], use_container_width=True, hide_index=True, height=220)
-                st.download_button("下载 model_ready.json", model_ready_path.read_bytes(),
-                                   file_name="model_ready.json", key="dl_model_ready_main", use_container_width=True)
+                with st.expander("查看包内 model_ready.json 协变量", expanded=False):
+                    cov = pd.DataFrame(mr.get("covariates", []))
+                    if len(cov):
+                        cols = [c for c in ["tag", "index", "role", "weight", "lag_low_steps", "lag_high_steps"] if c in cov.columns]
+                        st.dataframe(cov[cols], use_container_width=True, hide_index=True, height=220)
 
-                st.markdown("**生成模型输入包**")
                 pkg_target = st.radio(
                     "输出给哪个模型",
                     ["TimesFM-3", "Chronos-2", "两者都要"],
