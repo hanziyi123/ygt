@@ -165,6 +165,86 @@ def _json_imp_label(x) -> str:
     return "—"
 
 
+def ensure_model_ready(run_dir: Path, data_path: str | None) -> tuple[Path | None, bool]:
+    """Backfill model_ready.json for versions locked before this export existed."""
+    mr = run_dir / "model_ready.json"
+    if mr.exists():
+        return mr, False
+    parents_p = run_dir / "parents.csv"
+    mi_p = run_dir / "model_inputs.json"
+    if not parents_p.exists() or not mi_p.exists():
+        return None, False
+    try:
+        parents = pd.read_csv(parents_p)
+        mi = json.loads(mi_p.read_text(encoding="utf-8"))
+        man = {}
+        if (run_dir / "manifest.json").exists():
+            man = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        target = man.get("target") or mi.get("target")
+        if not target:
+            return None, False
+        freq = int((man.get("quality") or {}).get("freq_min")
+                   or (man.get("run_meta") or {}).get("freq_min") or 5)
+        channels: list[str] = []
+        if data_path and Path(data_path).exists():
+            try:
+                raw = read_table(Path(data_path), Path(data_path).name)
+                tcol = engine.find_time_column(raw)
+                channels = [str(c) for c in raw.columns if c != tcol]
+            except Exception:
+                channels = []
+        if not channels:
+            channels = [target] + [str(x) for x in parents.get("parent_tag", []) if str(x) != target]
+        if target not in channels:
+            channels.insert(0, target)
+
+        cov = []
+        for _, r in parents.iterrows():
+            if str(r.get("usage", "causal_parent")) != "causal_parent":
+                continue
+            status = str(r.get("status", "")).strip()
+            if status and status not in {"confirmed", "expert_override", "已确认", "专家覆盖"}:
+                continue
+            tag = str(r["parent_tag"])
+            low = r.get("lag_low")
+            high = r.get("lag_high")
+            low = float(low) if pd.notna(low) else None
+            high = float(high) if pd.notna(high) else None
+            cov.append({
+                "tag": tag,
+                "index": channels.index(tag) if tag in channels else None,
+                "role": str(r.get("role", "upstream")),
+                "usage": "causal_parent",
+                "weight": float(r.get("weight", 0.0) or 0.0),
+                "weight_source": str(r.get("weight_source", "")),
+                "lag_low_min": low,
+                "lag_high_min": high,
+                "lag_low_steps": int(max(1, round(low / freq))) if low is not None else None,
+                "lag_high_steps": int(max(1, round(high / freq))) if high is not None else None,
+            })
+        if not cov:
+            return None, False
+        model_ready = {
+            "target": target,
+            "target_index": channels.index(target),
+            "channels": channels,
+            "graph_version": man.get("version") or mi.get("graph_version"),
+            "data_hash": man.get("data_hash"),
+            "freq_min": freq,
+            "context_minutes": None,
+            "horizon_minutes": None,
+            "n_covariates": len(cov),
+            "covariates": cov,
+            "predictive_features": mi.get("predictive_features", []) or [],
+            "usage_note": "旧版本自动补生成；covariates 仅用历史值(past_only)；"
+                          "context_minutes/horizon_minutes 由模型实验配置填写。",
+        }
+        mr.write_text(json.dumps(model_ready, ensure_ascii=False, indent=2), encoding="utf-8")
+        return mr, True
+    except Exception:
+        return None, False
+
+
 def render_causal_graph_json(path: Path):
     g = json.loads(path.read_text(encoding="utf-8"))
     c1, c2, c3, c4 = st.columns(4)
@@ -1074,10 +1154,17 @@ elif step == 6:
         parents_path = run_dir / "parents.csv"
         model_inputs_path = run_dir / "model_inputs.json"
         model_ready_path = run_dir / "model_ready.json"
+        backfilled = False
+        if not model_ready_path.exists():
+            new_mr, backfilled = ensure_model_ready(run_dir, st.session_state.get("data_path"))
+            if new_mr is not None:
+                model_ready_path = new_mr
         c1, c2, c3 = st.columns(3)
         c1.metric("因果父节点", len(pd.read_csv(parents_path)) if parents_path.exists() else 0)
         c2.metric("输出目录", run_dir.name)
         c3.metric("图版本", "已锁定")
+        if backfilled:
+            st.caption("旧版本没有 model_ready.json，已按 parents.csv / model_inputs.json 自动补生成。")
 
         if (run_dir / "graph.png").exists():
             st.markdown("##### 因果图")
