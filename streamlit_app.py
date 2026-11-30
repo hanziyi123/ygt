@@ -1171,7 +1171,7 @@ elif step == 6:
             st.markdown("##### 因果图")
             st.image(str(run_dir / "graph.png"), use_container_width=True)
 
-        with st.expander("给模型训练：parents.csv / model_inputs.json / model_ready.json（展开查看）", expanded=False):
+        with st.expander("给模型训练（展开查看）", expanded=False):
             c1, c2 = st.columns(2)
             with c1:
                 st.markdown("**parents.csv**")
