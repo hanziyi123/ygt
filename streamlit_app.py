@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pickle
+import shutil
 import time
 import zipfile
 from datetime import datetime
@@ -1226,17 +1227,28 @@ elif step == 6:
             if not model_ready_path.exists():
                 st.warning("当前版本没有 model_ready.json。请用新版本重新锁定一次。")
             else:
-                p1, p2, p3, p4 = st.columns(4)
-                with p1:
-                    tf_ctx = st.number_input("TimesFM 上下文(min)", min_value=1, value=8192, step=64, key="pkg_tf_ctx")
-                with p2:
-                    tf_hz = st.number_input("TimesFM 预测(min)", min_value=1, value=10, step=1, key="pkg_tf_hz")
-                with p3:
-                    ch_ctx = st.number_input("Chronos 上下文(min)", min_value=1, value=128, step=16, key="pkg_ch_ctx")
-                with p4:
-                    ch_hz = st.number_input("Chronos 预测(min)", min_value=1, value=64, step=16, key="pkg_ch_hz")
+                pkg_target = st.radio(
+                    "输出给哪个模型",
+                    ["TimesFM-3", "Chronos-2", "两者都要"],
+                    horizontal=True,
+                    key="pkg_target",
+                )
+                want_tf = pkg_target in ("TimesFM-3", "两者都要")
+                want_ch = pkg_target in ("Chronos-2", "两者都要")
+                if want_tf:
+                    p1, p2 = st.columns(2)
+                    with p1:
+                        tf_ctx = st.number_input("TimesFM 上下文(min)", min_value=1, value=8192, step=64, key="pkg_tf_ctx")
+                    with p2:
+                        tf_hz = st.number_input("TimesFM 预测(min)", min_value=1, value=10, step=1, key="pkg_tf_hz")
+                if want_ch:
+                    p3, p4 = st.columns(2)
+                    with p3:
+                        ch_ctx = st.number_input("Chronos 上下文(min)", min_value=1, value=128, step=16, key="pkg_ch_ctx")
+                    with p4:
+                        ch_hz = st.number_input("Chronos 预测(min)", min_value=1, value=64, step=16, key="pkg_ch_hz")
                 pkg_windows = st.number_input("打包窗口数", min_value=1, max_value=50, value=3, step=1, key="pkg_windows")
-                if st.button("生成大模型输入包", type="primary", use_container_width=True):
+                if st.button("生成所选模型输入包", type="primary", use_container_width=True):
                     data_path = st.session_state.get("data_path")
                     if not data_path or not Path(data_path).exists():
                         st.error("找不到原始数据路径。请先在第①步上传数据，或用示例重新加载。")
@@ -1244,45 +1256,64 @@ elif step == 6:
                         try:
                             from adapters import chronos_adapter, timesfm_adapter
                             pkg = run_dir / "large_model_inputs"
-                            pkg.mkdir(exist_ok=True)
-                            tf = timesfm_adapter.build_inputs(
-                                model_ready_path, data_path,
-                                context_minutes=float(tf_ctx), horizon_minutes=float(tf_hz),
-                                max_windows=int(pkg_windows),
-                            )
-                            timesfm_adapter.save_npz(tf, pkg / "timesfm_inputs.npz")
-                            ch = chronos_adapter.build_inputs(
-                                model_ready_path, data_path,
-                                context_minutes=float(ch_ctx), horizon_minutes=float(ch_hz),
-                                max_windows=int(pkg_windows),
-                            )
-                            chronos_adapter.save_inputs(ch, pkg / "chronos")
-                            (pkg / "model_ready.json").write_bytes(model_ready_path.read_bytes())
-                            mr_pkg = json.loads(model_ready_path.read_text(encoding="utf-8"))
+                            if pkg.exists():
+                                shutil.rmtree(pkg, ignore_errors=True)
+                            pkg.mkdir(parents=True, exist_ok=True)
                             pkg_manifest = {
-                                "graph_version": mr_pkg.get("graph_version"),
                                 "run_dir": run_dir.name,
                                 "data_path": str(data_path),
+                                "targets": [],
+                                "created_at": datetime.now().isoformat(timespec="seconds"),
+                            }
+                            if want_tf:
+                                tf = timesfm_adapter.build_inputs(
+                                    model_ready_path, data_path,
+                                    context_minutes=float(tf_ctx), horizon_minutes=float(tf_hz),
+                                    max_windows=int(pkg_windows),
+                                )
+                                timesfm_adapter.save_npz(tf, pkg / "timesfm_inputs.npz")
+                                pkg_manifest["targets"].append("TimesFM-3")
+                                pkg_manifest["timesfm"] = {
+                                    "context_minutes": tf_ctx, "horizon_minutes": tf_hz,
+                                    "n_windows": tf["meta"]["n_windows"],
+                                }
+                            if want_ch:
+                                ch = chronos_adapter.build_inputs(
+                                    model_ready_path, data_path,
+                                    context_minutes=float(ch_ctx), horizon_minutes=float(ch_hz),
+                                    max_windows=int(pkg_windows),
+                                )
+                                chronos_adapter.save_inputs(ch, pkg / "chronos")
+                                pkg_manifest["targets"].append("Chronos-2")
+                                pkg_manifest["chronos"] = {
+                                    "context_minutes": ch_ctx, "horizon_minutes": ch_hz,
+                                    "n_windows": ch["meta"]["n_windows"],
+                                }
+                            (pkg / "model_ready.json").write_bytes(model_ready_path.read_bytes())
+                            mr_pkg = json.loads(model_ready_path.read_text(encoding="utf-8"))
+                            pkg_manifest.update({
+                                "graph_version": mr_pkg.get("graph_version"),
                                 "data_hash": mr_pkg.get("data_hash"),
                                 "freq_min": mr_pkg.get("freq_min"),
                                 "n_covariates": mr_pkg.get("n_covariates"),
-                                "timesfm": {"context_minutes": tf_ctx, "horizon_minutes": tf_hz,
-                                            "n_windows": tf["meta"]["n_windows"]},
-                                "chronos": {"context_minutes": ch_ctx, "horizon_minutes": ch_hz,
-                                            "n_windows": ch["meta"]["n_windows"]},
-                                "created_at": datetime.now().isoformat(timespec="seconds"),
-                            }
+                            })
                             (pkg / "package_manifest.json").write_text(
                                 json.dumps(pkg_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
                             st.success(f"已生成：{pkg}")
-                            st.caption("包含 model_ready.json、timesfm_inputs.npz、chronos/context_wide.csv、package_manifest.json")
+                            parts = ["model_ready.json"]
+                            if want_tf:
+                                parts.append("timesfm_inputs.npz")
+                            if want_ch:
+                                parts.append("chronos/context_wide.csv")
+                            st.caption("包含 " + "、".join(parts) + "、package_manifest.json")
                             buf2 = io.BytesIO()
                             with zipfile.ZipFile(buf2, "w", zipfile.ZIP_DEFLATED) as z:
                                 for f in pkg.rglob("*"):
                                     if f.is_file():
                                         z.write(f, f.relative_to(pkg))
-                            st.download_button("下载大模型输入包（zip）", buf2.getvalue(),
-                                               file_name=f"{run_dir.name}_大模型输入包.zip",
+                            tag = "TimesFM_Chronos" if (want_tf and want_ch) else ("TimesFM" if want_tf else "Chronos")
+                            st.download_button(f"下载 {tag} 输入包（zip）", buf2.getvalue(),
+                                               file_name=f"{run_dir.name}_{tag}_输入包.zip",
                                                mime="application/zip", key="dl_large_model_pkg",
                                                use_container_width=True)
                         except Exception as e:

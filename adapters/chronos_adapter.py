@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Chronos input builder for the causalflow console.
 
 Usage:
@@ -87,11 +87,36 @@ def build_inputs(
 def save_inputs(result: dict[str, Any], out_dir: str | Path) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    first = result["samples"][0]
+    samples = result["samples"]
+    first = samples[0]
     first["context_wide"].to_csv(out / "context_wide.csv", index=False, encoding="utf-8-sig")
     first["context_long"].to_csv(out / "context_long.csv", index=False, encoding="utf-8-sig")
+
+    # All windows: one combined CSV each, with window_id, so n_windows is real.
+    wide_all = []
+    long_all = []
+    for i, s in enumerate(samples):
+        w = s["context_wide"].copy()
+        w.insert(0, "window_id", i)
+        wide_all.append(w)
+        lg = s["context_long"].copy()
+        lg.insert(0, "window_id", i)
+        long_all.append(lg)
+    pd.concat(wide_all, ignore_index=True).to_csv(
+        out / "context_windows.csv", index=False, encoding="utf-8-sig")
+    pd.concat(long_all, ignore_index=True).to_csv(
+        out / "context_windows_long.csv", index=False, encoding="utf-8-sig")
+
+    meta = dict(result["meta"])
+    meta["saved_windows"] = len(samples)
+    meta["files"] = {
+        "context_wide.csv": "第一个窗口；兼容旧接口",
+        "context_long.csv": "第一个窗口的长表",
+        "context_windows.csv": "全部窗口，宽表，含 window_id",
+        "context_windows_long.csv": "全部窗口，长表，含 window_id",
+    }
     (out / "meta.json").write_text(
-        json.dumps(result["meta"], ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return out
 
