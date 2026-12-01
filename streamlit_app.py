@@ -386,12 +386,24 @@ def complete_workflow():
     st.rerun()
 
 
+def _normalize_time_index(df: pd.DataFrame) -> pd.DataFrame:
+    """Parquet often stores time as the index; make it a real column."""
+    time_names = {"时间", "time", "timestamp", "datetime", "date", "日期"}
+    idx_name = str(df.index.name).strip() if df.index.name is not None else ""
+    if isinstance(df.index, pd.DatetimeIndex) or idx_name.lower() in time_names:
+        df = df.reset_index()
+        if df.columns[0] == "index":
+            new_name = idx_name or "时间"
+            df = df.rename(columns={"index": new_name})
+    return df
+
+
 def read_table(path_or_buffer, name: str) -> pd.DataFrame:
     low = str(name).lower()
     if low.endswith(".parquet"):
-        return pd.read_parquet(path_or_buffer)
+        return _normalize_time_index(pd.read_parquet(path_or_buffer))
     if low.endswith(".xlsx") or low.endswith(".xls"):
-        return pd.read_excel(path_or_buffer)
+        return _normalize_time_index(pd.read_excel(path_or_buffer))
     last = None
     for enc in ("utf-8-sig", "gbk", "gb18030", "utf-8"):
         try:
@@ -402,7 +414,7 @@ def read_table(path_or_buffer, name: str) -> pd.DataFrame:
                 path_or_buffer.seek(0)
             df = pd.read_csv(path_or_buffer, encoding=enc)
             df.columns = [str(c).strip().lstrip("\ufeff") for c in df.columns]
-            return df
+            return _normalize_time_index(df)
         except Exception as e:
             last = e
     raise last

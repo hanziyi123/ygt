@@ -28,19 +28,29 @@ def load_model_ready(path: str | Path) -> dict[str, Any]:
     return data
 
 
+def _normalize_time_index(df: pd.DataFrame) -> pd.DataFrame:
+    time_names = {"时间", "time", "timestamp", "datetime", "date", "日期"}
+    idx_name = str(df.index.name).strip() if df.index.name is not None else ""
+    if isinstance(df.index, pd.DatetimeIndex) or idx_name.lower() in time_names:
+        df = df.reset_index()
+        if df.columns[0] == "index":
+            df = df.rename(columns={"index": idx_name or "时间"})
+    return df
+
+
 def read_table(path: str | Path, time_col: str | None = None) -> pd.DataFrame:
     p = Path(path)
     low = p.name.lower()
     if low.endswith(".parquet"):
-        df = pd.read_parquet(p)
+        df = _normalize_time_index(pd.read_parquet(p))
     elif low.endswith(".xlsx") or low.endswith(".xls"):
-        df = pd.read_excel(p)
+        df = _normalize_time_index(pd.read_excel(p))
     else:
         last = None
         df = None
         for enc in ("utf-8-sig", "gbk", "gb18030", "utf-8"):
             try:
-                df = pd.read_csv(p, encoding=enc)
+                df = _normalize_time_index(pd.read_csv(p, encoding=enc))
                 break
             except Exception as e:  # noqa: BLE001
                 last = e
