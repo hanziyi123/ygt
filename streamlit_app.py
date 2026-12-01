@@ -640,7 +640,8 @@ if step == 1:
             st.error(f"数据读取失败：{e}")
 
     if st.session_state.raw_df is not None:
-        df = st.session_state.raw_df
+        df = _normalize_time_index(st.session_state.raw_df)
+        st.session_state.raw_df = df
         st.divider()
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("行数", f"{len(df):,}")
