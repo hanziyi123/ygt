@@ -116,6 +116,7 @@ def localize_table(df: pd.DataFrame, mapping: dict[str, str]) -> pd.DataFrame:
 ROLE_VALUE_CN = {
     "target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
     "downstream": "下游", "control_mv": "控制变量", "missing": "缺失",
+    "observe": "观察",
 }
 USAGE_VALUE_CN = {"causal_parent": "因果父节点", "predictive_feature": "预测特征"}
 STATUS_VALUE_CN = {
@@ -695,7 +696,7 @@ elif step == 2:
                 st.metric("候选变量", len([c for c in num_cols if c != target]))
 
             st.markdown("##### 自动建议角色（可选）")
-            st.caption("按位号后缀 + 领先/滞后相关给建议；低置信度不填入，必须人工确认。")
+            st.caption("按位号后缀 + 领先/滞后相关给建议；中置信度填入方向，低置信度标为观察。")
             if st.button("根据数据自动建议角色", use_container_width=True):
                 try:
                     st.session_state.role_suggestions = engine.suggest_roles(
@@ -708,20 +709,18 @@ elif step == 2:
             if sug is not None and st.session_state.get("role_suggestions_target") == target:
                 st.dataframe(sug[["变量", "建议角色", "置信度", "依据"]],
                              use_container_width=True, hide_index=True, height=240)
-                high = sug[sug["置信度"].isin(["高", "较高"])]
-                if len(high):
-                    if st.button("用高置信度建议替换角色表", use_container_width=True):
+                apply_rows = sug[sug["role"] != "target"]
+                if len(apply_rows):
+                    if st.button("应用建议到角色表（低置信度=观察）", use_container_width=True):
                         st.session_state.roles = {
                             str(r["变量"]): str(r["role"])
-                            for _, r in high.iterrows() if str(r["role"]) != "unused"
+                            for _, r in apply_rows.iterrows()
                         }
                         # data_editor keeps its own widget state under this key;
                         # drop it so the role table re-renders from the new roles.
                         st.session_state.pop("roles_editor", None)
                         save_state()
                         st.rerun()
-                else:
-                    st.caption("没有高/中置信度建议；低置信度只展示，不自动填入。")
 
             if st.session_state.get("_roles_editor_target") != target:
                 st.session_state.pop("roles_editor", None)
