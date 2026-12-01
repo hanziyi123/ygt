@@ -694,6 +694,32 @@ elif step == 2:
             with c2:
                 st.metric("候选变量", len([c for c in num_cols if c != target]))
 
+            st.markdown("##### 自动建议角色（可选）")
+            st.caption("按位号后缀 + 领先/滞后相关给建议；低置信度不填入，必须人工确认。")
+            if st.button("根据数据自动建议角色", use_container_width=True):
+                try:
+                    st.session_state.role_suggestions = engine.suggest_roles(
+                        df, target, time_col=st.session_state.time_col
+                    )
+                    st.session_state.role_suggestions_target = target
+                except Exception as e:
+                    st.error(f"角色建议失败：{e}")
+            sug = st.session_state.get("role_suggestions")
+            if sug is not None and st.session_state.get("role_suggestions_target") == target:
+                st.dataframe(sug[["变量", "建议角色", "置信度", "依据"]],
+                             use_container_width=True, hide_index=True, height=240)
+                high = sug[sug["置信度"].isin(["高", "较高"])]
+                if len(high):
+                    if st.button("用高置信度建议替换角色表", use_container_width=True):
+                        st.session_state.roles = {
+                            str(r["变量"]): str(r["role"])
+                            for _, r in high.iterrows() if str(r["role"]) != "unused"
+                        }
+                        save_state()
+                        st.rerun()
+                else:
+                    st.caption("没有高/中置信度建议；低置信度只展示，不自动填入。")
+
             st.markdown("##### 变量角色")
             st.caption("角色会约束方向：下游/控制变量不能作为已确认父节点；上游变量可沿先验路径进入图。")
             if not st.session_state.roles and not st.session_state.prior_edges:

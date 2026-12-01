@@ -218,6 +218,95 @@ class PreparedData:
         return self.data[self.columns].to_numpy(dtype=float)
 
 
+def suggest_roles(
+    df: pd.DataFrame,
+    target: str,
+    time_col: str | None = None,
+    max_lag: int = 12,
+) -> pd.DataFrame:
+    """Suggest process roles from DCS tag semantics + lead/lag correlation.
+
+    This is a *suggestion* only: data can propose control/downstream/upstream
+    candidates, but cannot prove direct parent / path / missing variables.
+    """
+    if target not in df.columns:
+        raise ValueError(f"目标变量 {target!r} 不在数据列中。")
+    tc = find_time_column(df, time_col)
+    data = df.drop(columns=[tc]) if tc in df.columns else df
+    data = data.select_dtypes(include=[np.number])
+    if target not in data.columns:
+        raise ValueError("目标列不是数值列，无法建议角色。")
+    n = len(data)
+    if n < 50:
+        raise ValueError("样本太少，无法建议角色。")
+    step = max(1, n // 5000)
+    data = data.iloc[::step].copy()
+    y_all = data[target].astype(float).to_numpy()
+    labels = {"target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
+              "downstream": "下游", "control_mv": "控制变量", "missing": "缺失/需补测",
+              "unused": "不使用"}
+
+    def corr(a: np.ndarray, b: np.ndarray) -> float:
+        if len(a) < 20 or np.std(a) < 1e-12 or np.std(b) < 1e-12:
+            return 0.0
+        return float(np.corrcoef(a, b)[0, 1])
+
+    rows = [{"变量": target, "role": "target", "建议角色": "目标",
+             "置信度": "—", "依据": "手动指定的预测目标"}]
+    for c in data.columns:
+        if c == target:
+            continue
+        tag = str(c)
+        m = re.search(r"\.([A-Za-z]+)$", tag)
+        suffix = m.group(1).upper() if m else ""
+        # DCS: .SV/.MV/.OP are setpoint / controller output, not process parents.
+        if suffix in {"SV", "MV", "OP"}:
+            rows.append({"变量": c, "role": "control_mv", "建议角色": "控制变量",
+                         "置信度": "高", "依据": f"位号后缀 .{suffix}，按控制量处理"})
+            continue
+        x_all = data[c].astype(float).to_numpy()
+        valid = np.isfinite(x_all) & np.isfinite(y_all)
+        if valid.sum() < 50:
+            rows.append({"变量": c, "role": "unused", "建议角色": "不使用",
+                         "置信度": "低", "依据": "有效样本不足"})
+            continue
+        x = x_all[valid]
+        y = y_all[valid]
+        lead, rev = [], []
+        for k in range(1, max(1, min(int(max_lag), len(x) // 20)) + 1):
+            lead.append(abs(corr(x[:-k], y[k:])))
+            rev.append(abs(corr(y[:-k], x[k:])))
+        lead_best = int(np.argmax(lead)) + 1 if lead else 0
+        rev_best = int(np.argmax(rev)) + 1 if rev else 0
+        lead_score = max(lead) if lead else 0.0
+        rev_score = max(rev) if rev else 0.0
+        diff = lead_score - rev_score
+        if lead_score >= 0.05 and diff >= 0.01:
+            conf = "中" if diff < 0.15 else "较高"
+            rows.append({"变量": c, "role": "upstream", "建议角色": "上游",
+                         "置信度": conf,
+                         "依据": f"数据上领先目标约 {lead_best} 步（|r|={lead_score:.2f}），仅候选"})
+        elif rev_score >= 0.05 and diff <= -0.01:
+            conf = "中" if abs(diff) < 0.15 else "较高"
+            rows.append({"变量": c, "role": "downstream", "建议角色": "下游",
+                         "置信度": conf,
+                         "依据": f"目标领先它约 {rev_best} 步（|r|={rev_score:.2f}），仅候选"})
+        elif max(lead_score, rev_score) >= 0.02:
+            # weak but directional: keep it as a low-confidence suggestion
+            if lead_score >= rev_score:
+                rows.append({"变量": c, "role": "upstream", "建议角色": "上游",
+                             "置信度": "低",
+                             "依据": f"弱领先信号（|r|={lead_score:.2f}），仅候选"})
+            else:
+                rows.append({"变量": c, "role": "downstream", "建议角色": "下游",
+                             "置信度": "低",
+                             "依据": f"弱滞后信号（|r|={rev_score:.2f}），仅候选"})
+        else:
+            rows.append({"变量": c, "role": "unused", "建议角色": "不使用",
+                         "置信度": "低", "依据": "领先/滞后方向不明显"})
+    return pd.DataFrame(rows, columns=["变量", "role", "建议角色", "置信度", "依据"])
+
+
 def prepare_data(
     df: pd.DataFrame,
     target: str,
