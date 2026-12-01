@@ -74,6 +74,7 @@ EVIDENCE_COLS = [
     "p_value", "stability", "lag_point", "lag_low", "lag_high", "lag_unit",
     "boundary_flag", "n_samples", "n_folds", "seed_mean", "seed_std",
     "conditioning_set", "data_hash", "config_hash", "code_hash", "created_at",
+    "process_status",
     "detail",
 ]
 
@@ -832,6 +833,7 @@ def v2_process_graph(
             "data_hash": prep.data_hash,
             "config_hash": config_hash({"method": "v2", "n_edges": len(edges)}),
             "code_hash": code_hash(), "created_at": now_iso(),
+            "process_status": e["process_status"],
             "detail": json.dumps({"process_status": e["process_status"]}, ensure_ascii=False),
         })
     return pd.DataFrame(rows, columns=EVIDENCE_COLS)
@@ -917,6 +919,14 @@ def build_candidate_edges(
                 continue
         elif dst != target and (src, dst) not in prior_pairs:
             continue
+        # A role is a prior/constraint, not evidence.  Edges created only by a
+        # role get "观察" and cannot be confirmed as causal parents; explicit
+        # prior edges and data-supported edges stay "待评审".
+        role_only = (
+            bool(ve) and not le and not ne
+            and str(ve.get("process_status", "")) in {"角色推断", "直接父节点", "下游角色", "控制变量"}
+        )
+        review_status = "观察" if role_only else "待评审"
         rows.append({
             "edge_id": f"E{i:03d}",
             "src": src, "dst": dst, "edge_type": etype, "relationship": relationship,
@@ -933,7 +943,7 @@ def build_candidate_edges(
             "importance": importance,
             "importance_source": "max(linear, neural, v2)" if scores else "",
             "process_status": ve.get("process_status", "数据候选"),
-            "review_status": "待评审",
+            "review_status": review_status,
             "reviewer": "", "review_time": "", "comment": "",
         })
     out = pd.DataFrame(rows, columns=CANDIDATE_COLS)
