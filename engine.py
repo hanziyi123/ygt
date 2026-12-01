@@ -1612,6 +1612,16 @@ def draw_graph(
             imps.append(float(v) if pd.notna(v) else 0.0)
         max_imp = max(imps) if imps else 1.0
         colors = {"process": "#2E6DA4", "downstream": "#2A9D8F", "control": "#8E6BBE"}
+        # ---- arrows end at node borders, so arrowheads are never hidden
+        def border_point(src: np.ndarray, dst: np.ndarray, at_dst: bool) -> np.ndarray:
+            d = dst - src
+            if abs(d[0]) < 1e-9 and abs(d[1]) < 1e-9:
+                return dst
+            sx = (node_w / 2) / abs(d[0]) if abs(d[0]) > 1e-9 else float("inf")
+            sy = (node_h / 2) / abs(d[1]) if abs(d[1]) > 1e-9 else float("inf")
+            s = min(sx, sy)
+            return dst - d * s if at_dst else src + d * s
+
         for idx, (_, r) in enumerate(edges.iterrows()):
             u, v = r["src"], r["dst"]
             if u not in pos or v not in pos:
@@ -1622,12 +1632,14 @@ def draw_graph(
             pending = status in {"待评审", "观察"}
             imp = imps[idx] if idx < len(imps) else 0.0
             lw = 0.9 + 5.6 * max(0.0, imp / max_imp) ** 0.65 if max_imp > 0 else 1.2
-            p1, p2 = np.array(pos[u]), np.array(pos[v])
-            rad = 0.08 if abs(p1[0] - p2[0]) < 0.25 else 0.03
+            c1, c2 = np.array(pos[u]), np.array(pos[v])
+            p1 = border_point(c1, c2, at_dst=False)
+            p2 = border_point(c1, c2, at_dst=True)
+            rad = 0.0 if is_star else (0.08 if abs(p1[0] - p2[0]) < 0.25 else 0.03)
             arrow = FancyArrowPatch(
-                p1, p2, arrowstyle="-|>", mutation_scale=13, lw=lw, color=color,
-                linestyle=(0, (4, 2)) if pending else "-", alpha=0.86,
-                shrinkA=30, shrinkB=32, connectionstyle=f"arc3,rad={rad}", zorder=3,
+                p1, p2, arrowstyle="-|>", mutation_scale=15, lw=lw, color=color,
+                linestyle=(0, (4, 2)) if pending else "-", alpha=0.92,
+                shrinkA=0, shrinkB=0, connectionstyle=f"arc3,rad={rad}", zorder=9,
             )
             ax.add_patch(arrow)
 
