@@ -1174,7 +1174,12 @@ LIC_EDGE_OFFSETS = {
 def _short_tag(name: str) -> str:
     # Supports both "LIC1019B" and DCS-style "2203_LIC_1019B.PV".
     m = re.search(r"([A-Z]{2,}[_-]?\d+[A-Z]?(?:[_-]\d+)?)", str(name))
-    return m.group(1) if m else (str(name)[:12] + "…" if len(str(name)) > 12 else str(name))
+    base = m.group(1) if m else (str(name)[:12] + "…" if len(str(name)) > 12 else str(name))
+    # keep .PV/.SV so LIC_1019B.PV and LIC_1019B.SV are distinct nodes
+    suffix = re.search(r"\.([A-Za-z][A-Za-z0-9_]*)$", str(name).strip())
+    if suffix:
+        base += "." + suffix.group(1)
+    return base
 
 
 def _role_label(name: str, roles: dict[str, str] | None, edges: pd.DataFrame, target: str = "") -> str:
@@ -1412,51 +1417,98 @@ def draw_graph(
         if g.number_of_nodes() == 0:
             return None
 
-        # ---- layered layout: upstream -> direct parent -> target -> downstream
-        process_edges = [(r["src"], r["dst"]) for _, r in edges.iterrows() if r.get("edge_type") == "process"]
-        rev = {u: [] for u in g.nodes}
-        for u, v in process_edges:
-            rev.setdefault(v, []).append(u)
-        depth = {target: 0}
-        queue = [target]
-        while queue:
-            cur = queue.pop(0)
-            for pred in rev.get(cur, []):
-                if pred not in depth:
-                    depth[pred] = depth[cur] + 1
-                    queue.append(pred)
-        max_d = max(depth.values()) if depth else 0
-        for n in g.nodes:
-            depth.setdefault(n, max_d + 1)
+        # ---- edge metadata per node (shown inside the node box, not on the line)
+        def info_for(n: str):
+            sub = edges[(edges["src"] == n) & (edges["dst"] == target)]
+            if len(sub):
+                return sub.iloc[0]
+            sub = edges[edges["src"] == n]
+            if len(sub):
+                return sub.iloc[0]
+            sub = edges[edges["dst"] == n]
+            return sub.iloc[0] if len(sub) else None
 
-        # group nodes by depth, then spread vertically; wide parent sets get
-        # multiple columns so 20+ DCS tags do not overlap in one stack.
-        groups: dict[int, list[str]] = {}
-        for n, d in depth.items():
-            groups.setdefault(d, []).append(n)
+        node_info = {n: info_for(n) for n in g.nodes}
+
+        # ---- layout: star graphs are radial around the target; chains use layers
+        process_edges = [(r["src"], r["dst"]) for _, r in edges.iterrows() if r.get("edge_type") == "process"]
+        is_star = (
+            len(process_edges) > 0
+            and all(dst == target for _, dst in process_edges)
+            and len(g.nodes) <= 12
+        )
         pos = {}
         max_rows_used = 1
-        for d, nodes in groups.items():
-            nodes = sorted(nodes, key=lambda n: (n != target, -_node_importance(edges, n)))
-            base_x = 0.90 if d == 0 else max(0.10, 0.66 - min(d - 1, 4) * 0.14)
-            n_nodes = len(nodes)
-            ncols = 1 if n_nodes <= 10 else math.ceil(n_nodes / 10)
-            rows = math.ceil(n_nodes / ncols) if n_nodes else 1
-            max_rows_used = max(max_rows_used, rows)
-            gap = min(0.28, (base_x - 0.06) / max(1, ncols - 1)) if ncols > 1 else 0.0
-            xs = [base_x - gap * (ncols - 1 - col) for col in range(ncols)]
-            ys = [0.50] if rows == 1 else list(np.linspace(0.12, 0.88, rows))
-            for i, n in enumerate(nodes):
-                col, row = divmod(i, rows)
-                pos[n] = (xs[col], ys[row])
+        if is_star:
+            pos[target] = (0.50, 0.50)
+            parents = [n for n in g.nodes if n != target and roles.get(n) not in {"downstream", "control_mv"}]
+            parents.sort(key=lambda n: -_node_importance(edges, n))
+            lags = []
+            for n in parents:
+                r = node_info.get(n)
+                lo = r.get("lag_low") if r is not None else None
+                hi = r.get("lag_high") if r is not None else None
+                if pd.notna(lo) and pd.notna(hi):
+                    lags.append((float(lo) + float(hi)) / 2)
+                elif pd.notna(lo):
+                    lags.append(float(lo))
+                else:
+                    lags.append(10.0)
+            lo_l, hi_l = (min(lags), max(lags)) if lags else (0.0, 1.0)
+            angles = np.linspace(-np.pi / 2, -np.pi / 2 + 2 * np.pi, max(1, len(parents)), endpoint=False)
+            for n, theta, lag in zip(parents, angles, lags):
+                if hi_l > lo_l:
+                    # longer lag -> farther from the target
+                    radius = 0.26 + 0.18 * (lag - lo_l) / (hi_l - lo_l)
+                else:
+                    radius = 0.34
+                pos[n] = (0.50 + radius * math.cos(theta), 0.50 + radius * 0.72 * math.sin(theta))
+            node_h = 0.135
+            node_w = 0.24
+        else:
+            rev = {u: [] for u in g.nodes}
+            for u, v in process_edges:
+                rev.setdefault(v, []).append(u)
+            depth = {target: 0}
+            queue = [target]
+            while queue:
+                cur = queue.pop(0)
+                for pred in rev.get(cur, []):
+                    if pred not in depth:
+                        depth[pred] = depth[cur] + 1
+                        queue.append(pred)
+            max_d = max(depth.values()) if depth else 0
+            for n in g.nodes:
+                depth.setdefault(n, max_d + 1)
+
+            # group nodes by depth, then spread vertically; wide parent sets get
+            # multiple columns so 20+ DCS tags do not overlap in one stack.
+            groups: dict[int, list[str]] = {}
+            for n, d in depth.items():
+                groups.setdefault(d, []).append(n)
+            for d, nodes in groups.items():
+                nodes = sorted(nodes, key=lambda n: (n != target, -_node_importance(edges, n)))
+                base_x = 0.90 if d == 0 else max(0.10, 0.66 - min(d - 1, 4) * 0.14)
+                n_nodes = len(nodes)
+                ncols = 1 if n_nodes <= 10 else math.ceil(n_nodes / 10)
+                rows = math.ceil(n_nodes / ncols) if n_nodes else 1
+                max_rows_used = max(max_rows_used, rows)
+                gap = min(0.28, (base_x - 0.06) / max(1, ncols - 1)) if ncols > 1 else 0.0
+                xs = [base_x - gap * (ncols - 1 - col) for col in range(ncols)]
+                ys = [0.50] if rows == 1 else list(np.linspace(0.12, 0.88, rows))
+                for i, n in enumerate(nodes):
+                    col, row = divmod(i, rows)
+                    pos[n] = (xs[col], ys[row])
+            node_h = min(0.085, 0.62 / max(1, max_rows_used))
+            node_w = 0.22
+
         # keep downstream/control on the right, spread if several
         side_nodes = [n for n in pos if roles.get(n) in {"downstream", "control_mv"}]
         for j, n in enumerate(side_nodes):
             pos[n] = (0.96, 0.10 + 0.075 * j)
 
-        node_h = min(0.060, 0.60 / max(1, max_rows_used))
-        node_font = max(6.0, min(8.0, node_h * 130))
-        role_font = max(4.8, min(6.0, node_h * 90))
+        node_font = max(6.0, min(8.6, node_h * 85))
+        detail_font = max(5.0, min(6.6, node_h * 62))
         fig, ax = plt.subplots(figsize=(15.2, 9.0))
         ax.set_xlim(-0.03, 1.06)
         ax.set_ylim(-0.04, 1.04)
@@ -1489,16 +1541,8 @@ def draw_graph(
                 shrinkA=30, shrinkB=32, connectionstyle=f"arc3,rad={rad}", zorder=3,
             )
             ax.add_patch(arrow)
-            mid = (p1 + p2) / 2
-            dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-            norm = math.hypot(dx, dy) or 1.0
-            off = 0.022 if idx % 2 == 0 else -0.022
-            lx, ly = mid[0] - dy / norm * off, mid[1] + dx / norm * off
-            ax.text(lx, ly, edge_label(r), ha="center", va="center", fontsize=7.0,
-                    color=color, zorder=9, linespacing=1.25,
-                    bbox=dict(boxstyle="round,pad=0.22", fc="white", ec="none", alpha=0.88))
 
-        # ---- nodes
+        # ---- nodes: tag + role + lag + evidence + status all inside the box
         for n, (x, y) in pos.items():
             is_target = n == target
             role = role_text(n)
@@ -1510,21 +1554,37 @@ def draw_graph(
                 fc, ec = "#F3ECFA", "#8E6BBE"
             else:
                 fc, ec = "#E8F0F8", "#2E6DA4"
-            w = min(0.22, 0.14 + 0.008 * len(short(n)))
-            h = node_h if role else node_h * 0.82
+            w, h = node_w, node_h
             ax.add_patch(FancyBboxPatch((x - w / 2, y - h / 2), w, h,
                                         boxstyle="round,pad=0.006,rounding_size=0.010",
                                         fc=fc, ec=ec, lw=1.6 if is_target else 1.2, zorder=8))
-            ax.text(x, y + (node_h * 0.18 if role else 0), short(n), ha="center", va="center",
+            ax.text(x, y + h * 0.30, short(n), ha="center", va="center",
                     fontsize=node_font + (0.8 if is_target else 0), fontweight="bold",
                     color="#1F2937", zorder=9)
-            if role and node_h >= 0.045:
-                ax.text(x, y - node_h * 0.28, role, ha="center", va="center", fontsize=role_font,
-                        color=ec, zorder=9)
+            detail = []
+            if is_target:
+                detail = ["目标"]
+            else:
+                if role:
+                    detail.append(role)
+                r = node_info.get(n)
+                if r is not None:
+                    lag = _edge_lag(r)
+                    if lag and lag != "滞后?":
+                        detail.append(lag)
+                    imp = _edge_imp(r)
+                    if imp:
+                        detail.append(imp)
+                    status = str(r.get("review_status", "")).strip()
+                    if status in {"待评审", "已确认", "观察", "专家覆盖"}:
+                        detail.append(status)
+            if detail:
+                ax.text(x, y - h * 0.08, "\n".join(detail), ha="center", va="center",
+                        fontsize=detail_font, color=ec, zorder=9, linespacing=1.12)
 
         # ---- title / legend / footnote
         ax.set_title(title or f"{target} 因果图", fontsize=14.5, loc="left", fontweight="bold", pad=8)
-        ax.text(0.0, 1.005, "节点=变量与角色；边=方向 + 滞后区间 + 证据强度；线宽 ∝ 重要性",
+        ax.text(0.0, 1.005, "节点框内=变量 / 角色 / 滞后 / 证据 / 状态；线宽 ∝ 重要性；长滞后离目标更远",
                 transform=ax.transAxes, fontsize=8.2, color="#6B7280", va="bottom")
         handles = [
             Line2D([0], [0], color=colors["process"], lw=2.2, label="工艺/因果边"),
@@ -1534,7 +1594,7 @@ def draw_graph(
         ]
         ax.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, -0.01),
                   fontsize=7.8, frameon=False, ncol=4)
-        ax.text(0.0, -0.05, "边标签：上=滞后区间，下=条件 ΔR² / ΔMSE；虚线=未确认；"
+        ax.text(0.0, -0.05, "线宽=重要性；虚线=未确认；节点框内为滞后/证据/状态；"
                            "下游边不作为因果父节点。",
                 transform=ax.transAxes, fontsize=7.6, color="#6B7280", va="top")
 
