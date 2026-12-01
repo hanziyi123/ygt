@@ -1548,12 +1548,12 @@ def draw_graph(
             for n, theta, lag in zip(parents, angles, lags):
                 if hi_l > lo_l:
                     # longer lag -> farther from the target
-                    radius = 0.26 + 0.18 * (lag - lo_l) / (hi_l - lo_l)
+                    radius = 0.32 + 0.16 * (lag - lo_l) / (hi_l - lo_l)
                 else:
-                    radius = 0.34
+                    radius = 0.40
                 pos[n] = (0.50 + radius * math.cos(theta), 0.50 + radius * 0.72 * math.sin(theta))
-            node_h = 0.135
-            node_w = 0.24
+            node_h = 0.120
+            node_w = 0.220
         else:
             rev = {u: [] for u in g.nodes}
             for u, v in process_edges:
@@ -1599,8 +1599,8 @@ def draw_graph(
         node_font = max(6.0, min(8.6, node_h * 85))
         detail_font = max(5.0, min(6.6, node_h * 62))
         fig, ax = plt.subplots(figsize=(15.2, 9.0))
-        ax.set_xlim(-0.03, 1.06)
-        ax.set_ylim(-0.04, 1.04)
+        ax.set_xlim(-0.05, 1.12)
+        ax.set_ylim(-0.06, 1.08)
         ax.axis("off")
 
         # ---- edges with labels
@@ -1672,8 +1672,8 @@ def draw_graph(
                         fontsize=detail_font, color=ec, zorder=9, linespacing=1.12)
 
         # ---- title / legend / footnote
-        ax.set_title(title or f"{target} 因果图", fontsize=14.5, loc="left", fontweight="bold", pad=8)
-        ax.text(0.0, 1.005, "节点框内=变量 / 角色 / 滞后 / 证据 / 状态；线宽 ∝ 重要性；长滞后离目标更远",
+        ax.set_title(title or f"{target} 因果图", fontsize=14.5, loc="left", fontweight="bold", pad=28)
+        ax.text(0.0, 1.012, "节点框内=变量 / 角色 / 滞后 / 证据 / 状态；线宽 ∝ 重要性；长滞后离目标更远",
                 transform=ax.transAxes, fontsize=8.2, color="#6B7280", va="bottom")
         handles = [
             Line2D([0], [0], color=colors["process"], lw=2.2, label="工艺/因果边"),
