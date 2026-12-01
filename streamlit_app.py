@@ -715,10 +715,17 @@ elif step == 2:
                             str(r["变量"]): str(r["role"])
                             for _, r in high.iterrows() if str(r["role"]) != "unused"
                         }
+                        # data_editor keeps its own widget state under this key;
+                        # drop it so the role table re-renders from the new roles.
+                        st.session_state.pop("roles_editor", None)
                         save_state()
                         st.rerun()
                 else:
                     st.caption("没有高/中置信度建议；低置信度只展示，不自动填入。")
+
+            if st.session_state.get("_roles_editor_target") != target:
+                st.session_state.pop("roles_editor", None)
+                st.session_state["_roles_editor_target"] = target
 
             st.markdown("##### 变量角色")
             st.caption("角色会约束方向：下游/控制变量不能作为已确认父节点；上游变量可沿先验路径进入图。")
@@ -780,6 +787,8 @@ elif step == 2:
             with c2:
                 if st.button("清空全部角色", use_container_width=True):
                     st.session_state.roles = {}
+                    st.session_state.pop("roles_editor", None)
+                    save_state()
                     st.rerun()
             with c3:
                 if st.session_state.roles:
