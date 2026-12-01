@@ -116,7 +116,6 @@ def localize_table(df: pd.DataFrame, mapping: dict[str, str]) -> pd.DataFrame:
 ROLE_VALUE_CN = {
     "target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
     "downstream": "下游", "control_mv": "控制变量", "missing": "缺失",
-    "observe": "观察",
 }
 USAGE_VALUE_CN = {"causal_parent": "因果父节点", "predictive_feature": "预测特征"}
 STATUS_VALUE_CN = {
@@ -696,7 +695,7 @@ elif step == 2:
                 st.metric("候选变量", len([c for c in num_cols if c != target]))
 
             st.markdown("##### 自动建议角色（可选）")
-            st.caption("按位号后缀 + 领先/滞后相关给建议；中置信度填入方向，低置信度标为观察。")
+            st.caption("按位号后缀 + 领先/滞后相关给建议；建议是什么角色就填入什么角色。")
             if st.button("根据数据自动建议角色", use_container_width=True):
                 try:
                     st.session_state.role_suggestions = engine.suggest_roles(
@@ -711,7 +710,7 @@ elif step == 2:
                              use_container_width=True, hide_index=True, height=240)
                 apply_rows = sug[sug["role"] != "target"]
                 if len(apply_rows):
-                    if st.button("应用建议到角色表（低置信度=观察）", use_container_width=True):
+                    if st.button("应用建议到角色表", use_container_width=True):
                         st.session_state.roles = {
                             str(r["变量"]): str(r["role"])
                             for _, r in apply_rows.iterrows()

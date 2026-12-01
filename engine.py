@@ -49,7 +49,6 @@ ROLE_LABELS = {
     "downstream": "下游变量",
     "control_mv": "控制变量",
     "missing": "缺失/需补测",
-    "observe": "观察",
     "unused": "不使用",
 }
 ROLE_KEYS = {v: k for k, v in ROLE_LABELS.items()}
@@ -269,7 +268,7 @@ def suggest_roles(
         x_all = data[c].astype(float).to_numpy()
         valid = np.isfinite(x_all) & np.isfinite(y_all)
         if valid.sum() < 50:
-            rows.append({"变量": c, "role": "observe", "建议角色": "观察",
+            rows.append({"变量": c, "role": "unused", "建议角色": "不使用",
                          "置信度": "低", "依据": "有效样本不足"})
             continue
         x = x_all[valid]
@@ -294,15 +293,17 @@ def suggest_roles(
                          "置信度": conf,
                          "依据": f"目标领先它约 {rev_best} 步（|r|={rev_score:.2f}），仅候选"})
         elif max(lead_score, rev_score) >= 0.02:
-            # weak but directional: label as observe, do not assign a direction
+            # weak but directional: keep it as a low-confidence suggestion
             if lead_score >= rev_score:
-                reason = f"弱领先信号（|r|={lead_score:.2f}），仅观察"
+                rows.append({"变量": c, "role": "upstream", "建议角色": "上游",
+                             "置信度": "低",
+                             "依据": f"弱领先信号（|r|={lead_score:.2f}），仅候选"})
             else:
-                reason = f"弱滞后信号（|r|={rev_score:.2f}），仅观察"
-            rows.append({"变量": c, "role": "observe", "建议角色": "观察",
-                         "置信度": "低", "依据": reason})
+                rows.append({"变量": c, "role": "downstream", "建议角色": "下游",
+                             "置信度": "低",
+                             "依据": f"弱滞后信号（|r|={rev_score:.2f}），仅候选"})
         else:
-            rows.append({"变量": c, "role": "observe", "建议角色": "观察",
+            rows.append({"变量": c, "role": "unused", "建议角色": "不使用",
                          "置信度": "低", "依据": "领先/滞后方向不明显"})
     return pd.DataFrame(rows, columns=["变量", "role", "建议角色", "置信度", "依据"])
 
@@ -1287,7 +1288,6 @@ def _role_label(name: str, roles: dict[str, str] | None, edges: pd.DataFrame, ta
     label = {
         "target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
         "downstream": "下游", "control_mv": "控制变量", "missing": "缺失",
-        "observe": "观察",
     }.get(key, "")
     if label:
         return label
@@ -1473,7 +1473,6 @@ def draw_graph(
             return {
                 "target": "目标", "direct_parent": "直接父节点", "upstream": "上游",
                 "downstream": "下游", "control_mv": "控制变量", "missing": "缺失",
-                "observe": "观察",
             }.get(key, "")
 
         def lag_text(r: pd.Series) -> str:
