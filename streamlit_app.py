@@ -642,6 +642,10 @@ if step == 1:
     if st.session_state.raw_df is not None:
         df = _normalize_time_index(st.session_state.raw_df)
         st.session_state.raw_df = df
+        if st.session_state.time_col is None:
+            auto_time = engine.find_time_column(df)
+            if auto_time is not None:
+                st.session_state.time_col = auto_time
         st.divider()
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("行数", f"{len(df):,}")
