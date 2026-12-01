@@ -1172,8 +1172,9 @@ LIC_EDGE_OFFSETS = {
 
 
 def _short_tag(name: str) -> str:
-    m = re.search(r"([A-Z]{2,}\d+[A-Z]?(?:_\d+)?)", str(name))
-    return m.group(1) if m else (str(name)[:10] + "…" if len(str(name)) > 10 else str(name))
+    # Supports both "LIC1019B" and DCS-style "2203_LIC_1019B.PV".
+    m = re.search(r"([A-Z]{2,}[_-]?\d+[A-Z]?(?:[_-]\d+)?)", str(name))
+    return m.group(1) if m else (str(name)[:12] + "…" if len(str(name)) > 12 else str(name))
 
 
 def _role_label(name: str, roles: dict[str, str] | None, edges: pd.DataFrame, target: str = "") -> str:
@@ -1361,8 +1362,7 @@ def draw_graph(
             return _draw_preset(edges, target, out_path, roles, title)
 
         def short(name: str) -> str:
-            m = re.search(r"([A-Z]{2,}\d+[A-Z]?(?:_\d+)?)", str(name))
-            return m.group(1) if m else (str(name)[:10] + "…" if len(str(name)) > 10 else str(name))
+            return _short_tag(name)
 
         def role_text(name: str) -> str:
             key = roles.get(name)
@@ -1429,27 +1429,34 @@ def draw_graph(
         for n in g.nodes:
             depth.setdefault(n, max_d + 1)
 
-        # group nodes by depth, then spread vertically
+        # group nodes by depth, then spread vertically; wide parent sets get
+        # multiple columns so 20+ DCS tags do not overlap in one stack.
         groups: dict[int, list[str]] = {}
         for n, d in depth.items():
             groups.setdefault(d, []).append(n)
         pos = {}
+        max_rows_used = 1
         for d, nodes in groups.items():
             nodes = sorted(nodes, key=lambda n: (n != target, -_node_importance(edges, n)))
-            x = 0.86 - min(d, max_d + 1) * 0.16
-            x = max(0.08, min(0.86, x))
-            if len(nodes) == 1:
-                ys = [0.50]
-            else:
-                ys = np.linspace(0.12, 0.88, len(nodes))
-            for n, y in zip(nodes, ys):
-                # downstream/control on the right side
-                if roles.get(n) == "downstream":
-                    x, y = 0.94, 0.26
-                elif roles.get(n) == "control_mv":
-                    x, y = 0.94, 0.10
-                pos[n] = (x, y)
+            base_x = 0.90 if d == 0 else max(0.10, 0.66 - min(d - 1, 4) * 0.14)
+            n_nodes = len(nodes)
+            ncols = 1 if n_nodes <= 10 else math.ceil(n_nodes / 10)
+            rows = math.ceil(n_nodes / ncols) if n_nodes else 1
+            max_rows_used = max(max_rows_used, rows)
+            gap = min(0.28, (base_x - 0.06) / max(1, ncols - 1)) if ncols > 1 else 0.0
+            xs = [base_x - gap * (ncols - 1 - col) for col in range(ncols)]
+            ys = [0.50] if rows == 1 else list(np.linspace(0.12, 0.88, rows))
+            for i, n in enumerate(nodes):
+                col, row = divmod(i, rows)
+                pos[n] = (xs[col], ys[row])
+        # keep downstream/control on the right, spread if several
+        side_nodes = [n for n in pos if roles.get(n) in {"downstream", "control_mv"}]
+        for j, n in enumerate(side_nodes):
+            pos[n] = (0.96, 0.10 + 0.075 * j)
 
+        node_h = min(0.060, 0.60 / max(1, max_rows_used))
+        node_font = max(6.0, min(8.0, node_h * 130))
+        role_font = max(4.8, min(6.0, node_h * 90))
         fig, ax = plt.subplots(figsize=(15.2, 9.0))
         ax.set_xlim(-0.03, 1.06)
         ax.set_ylim(-0.04, 1.04)
@@ -1503,16 +1510,16 @@ def draw_graph(
                 fc, ec = "#F3ECFA", "#8E6BBE"
             else:
                 fc, ec = "#E8F0F8", "#2E6DA4"
-            w = 0.15 + 0.010 * len(short(n))
-            h = 0.085 if role else 0.070
+            w = min(0.22, 0.14 + 0.008 * len(short(n)))
+            h = node_h if role else node_h * 0.82
             ax.add_patch(FancyBboxPatch((x - w / 2, y - h / 2), w, h,
-                                        boxstyle="round,pad=0.02,rounding_size=0.015",
+                                        boxstyle="round,pad=0.006,rounding_size=0.010",
                                         fc=fc, ec=ec, lw=1.6 if is_target else 1.2, zorder=8))
-            ax.text(x, y + (0.012 if role else 0), short(n), ha="center", va="center",
-                    fontsize=8.8 if not is_target else 9.6, fontweight="bold",
+            ax.text(x, y + (node_h * 0.18 if role else 0), short(n), ha="center", va="center",
+                    fontsize=node_font + (0.8 if is_target else 0), fontweight="bold",
                     color="#1F2937", zorder=9)
-            if role:
-                ax.text(x, y - 0.020, role, ha="center", va="center", fontsize=6.4,
+            if role and node_h >= 0.045:
+                ax.text(x, y - node_h * 0.28, role, ha="center", va="center", fontsize=role_font,
                         color=ec, zorder=9)
 
         # ---- title / legend / footnote
