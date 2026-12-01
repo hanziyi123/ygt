@@ -696,11 +696,17 @@ elif step == 2:
 
             st.markdown("##### 变量角色")
             st.caption("角色会约束方向：下游/控制变量不能作为已确认父节点；上游变量可沿先验路径进入图。")
+            if not st.session_state.roles and not st.session_state.prior_edges:
+                st.warning("仅凭数据表只能得到线性/神经的统计候选，不能确定工艺上下游。"
+                           "v2 工艺约束图需要先设置角色，或上传点位表/P&ID/先验边表。")
+            elif st.session_state.roles and all(v == "upstream" for v in st.session_state.roles.values()):
+                st.warning("当前所有变量都是“上游”。如果这是默认值而不是工艺判断，"
+                           "v2 会把它们全部当成直接指向目标，请重新区分直接父节点/下游/控制变量。")
             rows = []
             for c in [x for x in num_cols if x != target]:
                 rows.append({
                     "变量": c,
-                    "角色": role_label(st.session_state.roles.get(c, "upstream")),
+                    "角色": role_label(st.session_state.roles.get(c, "unused")),
                     "允许滞后下限": 1,
                     "允许滞后上限": 60,
                     "备注": "",
@@ -746,8 +752,8 @@ elif step == 2:
                     reset_analysis()
                     st.success(f"已保存：目标 {target}，{len(roles)} 个变量有角色。")
             with c2:
-                if st.button("重置为全部上游", use_container_width=True):
-                    st.session_state.roles = {c: "upstream" for c in num_cols if c != target}
+                if st.button("清空全部角色", use_container_width=True):
+                    st.session_state.roles = {}
                     st.rerun()
             with c3:
                 if st.session_state.roles:
