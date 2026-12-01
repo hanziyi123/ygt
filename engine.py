@@ -1592,14 +1592,30 @@ def draw_graph(
             node_h = min(0.085, 0.62 / max(1, max_rows_used))
             node_w = 0.22
 
-        # keep downstream/control on the right, spread if several
+        # downstream/control nodes go to the right, spread over the full height
         side_nodes = [n for n in pos if roles.get(n) in {"downstream", "control_mv"}]
-        for j, n in enumerate(side_nodes):
-            pos[n] = (0.96, 0.10 + 0.075 * j)
+        if side_nodes:
+            side_nodes.sort(key=lambda n: -_node_importance(edges, n))
+            n_side = len(side_nodes)
+            max_rows_used = max(max_rows_used, n_side)
+            node_h = min(node_h, 0.62 / max(1, n_side))
+            only_target_and_side = len(g.nodes) <= n_side + 1
+            if only_target_and_side:
+                pos[target] = (0.40, 0.50)
+                side_x = 0.76
+            else:
+                side_x = 0.94
+                target_x = min(pos.get(target, (0.55, 0.50))[0], side_x - node_w - 0.10)
+                pos[target] = (target_x, pos.get(target, (target_x, 0.50))[1])
+            ys = [0.50] if n_side == 1 else list(np.linspace(0.08, 0.92, n_side))
+            for y, n in zip(ys, side_nodes):
+                pos[n] = (side_x, y)
 
         node_font = max(6.0, min(8.6, node_h * 85))
         detail_font = max(5.0, min(6.6, node_h * 62))
-        fig, ax = plt.subplots(figsize=(15.2, 9.0))
+        fig_w = 15.2 if len(g.nodes) >= 12 else 12.0
+        fig_h = 9.0 if len(g.nodes) >= 12 else 8.0
+        fig, ax = plt.subplots(figsize=(fig_w, fig_h))
         ax.set_xlim(-0.05, 1.12)
         ax.set_ylim(-0.06, 1.08)
         ax.axis("off")
