@@ -1440,6 +1440,8 @@ def draw_graph(
     out_path: str | Path,
     roles: dict[str, str] | None = None,
     title: str | None = None,
+    use_preset: bool = True,
+    max_nodes: int | None = 24,
 ) -> Path | None:
     """Draw a review-grade causal graph with lag + importance on every edge.
 
@@ -1458,11 +1460,22 @@ def draw_graph(
         plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Arial Unicode MS"]
         plt.rcParams["axes.unicode_minus"] = False
         roles = roles or {}
+        # Large graphs are unreadable even without overlap: keep target plus
+        # the most important nodes so the image stays reviewable.
+        if max_nodes and edges is not None and len(edges):
+            all_nodes = set(edges["src"]).union(set(edges["dst"]))
+            if len(all_nodes) > max_nodes:
+                keep = {target}
+                ranked = sorted(all_nodes - keep,
+                                key=lambda n: -_node_importance(edges, n))
+                keep.update(ranked[:max(0, max_nodes - 1)])
+                edges = edges[edges["src"].isin(keep) & edges["dst"].isin(keep)].copy()
+                title = f"{title or target}（仅显示重要节点 top {max_nodes}）"
 
         # LIC1019B has a well-tested preset layout from the v2 drawing script.
         # Use it when all node tags are known; other projects use the generic
         # layered layout below.
-        if _lic_positions(edges, target):
+        if use_preset and _lic_positions(edges, target):
             return _draw_preset(edges, target, out_path, roles, title)
 
         def short(name: str) -> str:
@@ -1538,9 +1551,12 @@ def draw_graph(
         )
         pos = {}
         max_rows_used = 1
+        side_all = [n for n in g.nodes if roles.get(n) in {"downstream", "control_mv"}]
+        is_star = is_star and not side_all
+
         if is_star:
             pos[target] = (0.50, 0.50)
-            parents = [n for n in g.nodes if n != target and roles.get(n) not in {"downstream", "control_mv"}]
+            parents = [n for n in g.nodes if n != target]
             parents.sort(key=lambda n: -_node_importance(edges, n))
             lags = []
             for n in parents:
@@ -1554,17 +1570,19 @@ def draw_graph(
                 else:
                     lags.append(10.0)
             lo_l, hi_l = (min(lags), max(lags)) if lags else (0.0, 1.0)
-            angles = np.linspace(-np.pi / 2, -np.pi / 2 + 2 * np.pi, max(1, len(parents)), endpoint=False)
+            angles = np.linspace(-np.pi / 2, -np.pi / 2 + 2 * np.pi,
+                                 max(1, len(parents)), endpoint=False)
             for n, theta, lag in zip(parents, angles, lags):
-                if hi_l > lo_l:
-                    # longer lag -> farther from the target
-                    radius = 0.32 + 0.16 * (lag - lo_l) / (hi_l - lo_l)
-                else:
-                    radius = 0.40
-                pos[n] = (0.50 + radius * math.cos(theta), 0.50 + radius * 0.72 * math.sin(theta))
+                radius = 0.32 + 0.16 * (lag - lo_l) / (hi_l - lo_l) if hi_l > lo_l else 0.40
+                pos[n] = (0.50 + radius * math.cos(theta),
+                          0.50 + radius * 0.72 * math.sin(theta))
             node_h = 0.120
             node_w = 0.220
         else:
+            # Adaptive semantic grid: deepest upstream on the left, target,
+            # then downstream/control on the right.  Every group is chunked
+            # into columns of at most max_rows, so node count does not force
+            # one giant overlapping stack.
             rev = {u: [] for u in g.nodes}
             for u, v in process_edges:
                 rev.setdefault(v, []).append(u)
@@ -1576,56 +1594,52 @@ def draw_graph(
                     if pred not in depth:
                         depth[pred] = depth[cur] + 1
                         queue.append(pred)
-            max_d = max(depth.values()) if depth else 0
-            for n in g.nodes:
-                depth.setdefault(n, max_d + 1)
-
-            # group nodes by depth, then spread vertically; wide parent sets get
-            # multiple columns so 20+ DCS tags do not overlap in one stack.
             groups: dict[int, list[str]] = {}
             for n, d in depth.items():
                 groups.setdefault(d, []).append(n)
-            for d, nodes in groups.items():
-                nodes = sorted(nodes, key=lambda n: (n != target, -_node_importance(edges, n)))
-                base_x = 0.90 if d == 0 else max(0.10, 0.66 - min(d - 1, 4) * 0.14)
-                n_nodes = len(nodes)
-                ncols = 1 if n_nodes <= 10 else math.ceil(n_nodes / 10)
-                rows = math.ceil(n_nodes / ncols) if n_nodes else 1
-                max_rows_used = max(max_rows_used, rows)
-                gap = min(0.28, (base_x - 0.06) / max(1, ncols - 1)) if ncols > 1 else 0.0
-                xs = [base_x - gap * (ncols - 1 - col) for col in range(ncols)]
-                ys = [0.50] if rows == 1 else list(np.linspace(0.12, 0.88, rows))
-                for i, n in enumerate(nodes):
-                    col, row = divmod(i, rows)
-                    pos[n] = (xs[col], ys[row])
-            node_h = min(0.085, 0.62 / max(1, max_rows_used))
-            node_w = 0.22
 
-        # downstream/control nodes go to the right, spread over the full height
-        side_nodes = [n for n in pos if roles.get(n) in {"downstream", "control_mv"}]
-        if side_nodes:
-            side_nodes.sort(key=lambda n: -_node_importance(edges, n))
-            n_side = len(side_nodes)
-            max_rows_used = max(max_rows_used, n_side)
-            node_h = min(node_h, 0.62 / max(1, n_side))
-            only_target_and_side = len(g.nodes) <= n_side + 1
-            if only_target_and_side:
-                pos[target] = (0.40, 0.50)
-                side_x = 0.76
-            else:
-                side_x = 0.94
-                target_x = min(pos.get(target, (0.55, 0.50))[0], side_x - node_w - 0.10)
-                pos[target] = (target_x, pos.get(target, (target_x, 0.50))[1])
-            ys = [0.50] if n_side == 1 else list(np.linspace(0.08, 0.92, n_side))
-            for y, n in zip(ys, side_nodes):
-                pos[n] = (side_x, y)
+            max_rows = 8 if len(g.nodes) <= 32 else 10
+            columns: list[list[str]] = []
+            for d in sorted([d for d in groups if d > 0], reverse=True):
+                nodes = sorted(groups[d], key=lambda n: -_node_importance(edges, n))
+                for i in range(0, len(nodes), max_rows):
+                    columns.append(nodes[i:i + max_rows])
+            columns.append([target])
+            side_sorted = sorted(side_all, key=lambda n: -_node_importance(edges, n))
+            for i in range(0, len(side_sorted), max_rows):
+                columns.append(side_sorted[i:i + max_rows])
+            assigned = {n for col in columns for n in col}
+            leftovers = [n for n in g.nodes if n not in assigned]
+            for i in range(0, len(leftovers), max_rows):
+                columns.append(leftovers[i:i + max_rows])
+            if not columns:
+                columns = [[target]]
+
+            ncols = len(columns)
+            nrows = max(len(c) for c in columns)
+            x0, x1 = 0.035, 0.965
+            y0, y1 = 0.10, 0.90
+            cell_w = (x1 - x0) / ncols
+            cell_h = (y1 - y0) / max(1, nrows - 1) if nrows > 1 else (y1 - y0)
+            for ci, col in enumerate(columns):
+                x = x0 + cell_w * (ci + 0.5)
+                top = 0.5 + (len(col) - 1) * cell_h / 2
+                for ri, n in enumerate(col):
+                    pos[n] = (x, top - ri * cell_h)
+            max_rows_used = nrows
+            node_w = min(0.220, cell_w * 0.88)
+            node_h = min(0.100, cell_h * 0.68)
 
         node_font = max(6.0, min(8.6, node_h * 85))
         detail_font = max(5.0, min(6.6, node_h * 62))
-        fig_w = 15.2 if len(g.nodes) >= 12 else 12.0
-        fig_h = 9.0 if len(g.nodes) >= 12 else 8.0
+        compact = not is_star
+        if compact:
+            node_font = max(6.0, min(8.0, node_w * 52))
+            detail_font = max(5.0, min(5.8, node_w * 36))
+        fig_w = 12.0 if len(g.nodes) <= 24 else 15.2
+        fig_h = 8.0 if len(g.nodes) <= 24 else 9.0
         fig, ax = plt.subplots(figsize=(fig_w, fig_h))
-        ax.set_xlim(-0.05, 1.12)
+        ax.set_xlim(-0.15, 1.12)
         ax.set_ylim(-0.06, 1.08)
         ax.axis("off")
 
@@ -1685,28 +1699,36 @@ def draw_graph(
             ax.add_patch(FancyBboxPatch((x - w / 2, y - h / 2), w, h,
                                         boxstyle="round,pad=0.006,rounding_size=0.010",
                                         fc=fc, ec=ec, lw=1.6 if is_target else 1.2, zorder=8))
-            ax.text(x, y + h * 0.30, short(n), ha="center", va="center",
+            ax.text(x, y + h * 0.32, short(n), ha="center", va="center",
                     fontsize=node_font + (0.8 if is_target else 0), fontweight="bold",
                     color="#1F2937", zorder=9)
             detail = []
             if is_target:
                 detail = ["目标"]
             else:
+                line1, line2 = [], []
                 if role:
-                    detail.append(role)
+                    line1.append(role)
                 r = node_info.get(n)
                 if r is not None:
                     lag = _edge_lag(r)
                     if lag and lag != "滞后?":
-                        detail.append(lag)
+                        line1.append(lag)
                     imp = _edge_imp(r)
                     if imp:
-                        detail.append(imp)
+                        line2.append(imp)
                     status = str(r.get("review_status", "")).strip()
                     if status in {"待评审", "已确认", "观察", "专家覆盖"}:
-                        detail.append(status)
+                        line2.append(status)
+                if compact:
+                    if line1:
+                        detail.append(" · ".join(line1))
+                    if line2:
+                        detail.append(" · ".join(line2))
+                else:
+                    detail = line1 + line2
             if detail:
-                ax.text(x, y - h * 0.08, "\n".join(detail), ha="center", va="center",
+                ax.text(x, y - h * 0.10, "\n".join(detail), ha="center", va="center",
                         fontsize=detail_font, color=ec, zorder=9, linespacing=1.12)
 
         # ---- title / legend / footnote
@@ -1748,4 +1770,7 @@ def _node_importance(edges: pd.DataFrame, node: str) -> float:
                 vals.append(float(v))
                 break
     return max(vals) if vals else 0.0
+
+
+
 

@@ -120,31 +120,14 @@ D:\加氢裂化\数据储存\YYYY-MM-DD\
 - 下游/控制边可进入 `model_inputs.json` 的 `predictive_features`，但不会进入 `parents.csv` 的 `causal_parent`。
 - 页面表格为中文预览；下载的 CSV 保留英文字段名，供模型/脚本直接读取。
 
-## 模型适配（TimesFM / Chronos）
+## 给大模型的配置
 
-锁定后除 `parents.csv` / `model_inputs.json` 外，还会生成 `model_ready.json`：目标、协变量、滞后步数、`graph_version`、`data_hash`。
+锁定后除 `parents.csv` / `model_inputs.json` 外，还会生成 `model_ready.json`：
 
-```text
-adapters/
-├── common.py
-├── timesfm_adapter.py   # 输出 context_target / context_covariates / future_target
-└── chronos_adapter.py   # 输出 context_wide.csv / context_long.csv
-```
+- 目标与 `target_index`；
+- `channels` 通道顺序；
+- 因果协变量、索引、滞后分钟/步数、重要性；
+- `graph_version`、`data_hash`、`freq_min`。
 
-示例：
-
-```powershell
-python adapters\timesfm_adapter.py `
-  --model-ready <run>\model_ready.json `
-  --data <raw.csv> `
-  --context-minutes 8192 --horizon-minutes 10 `
-  --max-windows 3 --save-npz timesfm_inputs.npz
-
-python adapters\chronos_adapter.py `
-  --model-ready <run>\model_ready.json `
-  --data <raw.csv> `
-  --context-minutes 128 --horizon-minutes 64 `
-  --max-windows 3 --save-dir chronos_inputs
-```
-
-这两个脚本只准备模型输入，不包含 TimesFM/Chronos 推理代码。
+操作台只输出图配置，不做窗口切分。  
+TimesFM / Chronos 的 context、horizon、滑动窗口、标准化，由模型侧脚本读取 `model_ready.json` 后自行处理。
