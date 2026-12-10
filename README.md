@@ -62,19 +62,14 @@ http://127.0.0.1:8502
 
 ### 手动启动（uv）
 
-首次安装：uv 建虚拟环境 + 装依赖，比 pip 快一个数量级（并行下载 + 全局缓存）：
+一键同步：按 `uv.lock` 精确安装依赖到 `.venv`（跨机器版本一致，无需 pip）：
 
 ```powershell
-uv venv .venv
-uv pip install -r requirements.txt -p .venv
-```
-
-启动：
-
-```powershell
+uv sync
 .venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
 ```
 
+> 兼容旧方式：`uv pip install -r requirements.txt -p .venv` 同样可用（不读锁文件）。
 > 未安装 uv：`pip install uv`，装一次即可。
 
 ### 局域网访问
