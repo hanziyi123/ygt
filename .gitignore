@@ -3,6 +3,7 @@
 __pycache__/
 *.pyc
 .pylibs/
+.venv/
 .state/
 .chrome-tmp*/
 uploads/

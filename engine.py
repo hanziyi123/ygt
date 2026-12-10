@@ -585,9 +585,17 @@ def neural_granger(
     hidden: tuple[int, int] = (128, 64),
     lr: float = 2e-3,
     lam: float = 3e-4,
+    lag_topk: int = 5,
+    lag_profile_max_points: int = 20000,
+    lag_exclude: Iterable[str] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """MLP + group lasso + permutation importance, generic over columns."""
+    """MLP + group lasso + permutation importance, generic over columns.
+
+    ``lag_topk > 0`` 时，对 ΔMSE 排名前 K 的变量做**逐滞后阶**置换，
+    得到该变量的滞后剖面并据此填 lag_point/lag_low/lag_high——
+    这是神经证据补滞后的唯一严谨来源（整块置换只回答"有没有用"）。
+    """
     say = progress or (lambda _: None)
     try:
         import torch
@@ -666,6 +674,7 @@ def neural_granger(
     edges = np.linspace(0, n, max(2, int(folds)) + 1).astype(int)
     imp = np.zeros((len(edges) - 1, int(seeds), p), dtype=float)
     r2s: list[float] = []
+    fold_ctx: list[dict[str, Any]] = []   # 供逐阶滞后剖面复用训练好的网络
     for f in range(len(edges) - 1):
         tr_idx = np.concatenate([np.arange(0, edges[f]), np.arange(edges[f + 1], n)])
         te_idx = np.arange(edges[f], edges[f + 1])
@@ -681,10 +690,12 @@ def neural_granger(
         y_mu, y_sd = float(np.mean(X[itr[:m], target_idx])), float(np.std(X[itr[:m], target_idx]) + 1e-8)
         ytr = (X[itr, target_idx] - y_mu) / y_sd
         yte = (X[ite, target_idx] - y_mu) / y_sd
+        fold_nets = []
         for si in range(int(seeds)):
             seed = 100 + si
             net = train_net(Xtr[:m], ytr[:m], Xtr[m:], ytr[m:], seed)
             net.eval()
+            fold_nets.append(net)
             with torch.no_grad():
                 pt = net(torch.tensor(Xte, dtype=torch.float32)).numpy()
             base = float(np.mean((pt - yte) ** 2))
@@ -700,22 +711,82 @@ def neural_granger(
                 with torch.no_grad():
                     q = net(Xp).numpy()
                 imp[f, si, v] = float(np.mean((q - yte) ** 2)) - base
+        fold_ctx.append({"ite": ite, "mu": mu, "sd": sd, "y_mu": y_mu, "y_sd": y_sd,
+                         "nets": fold_nets})
         say(f"  折 {f+1}/{len(edges)-1} 完成，线性/神经测试 R²={np.mean(r2s):.3f}")
 
     mean_imp = imp.mean((0, 1)) if imp.size else np.zeros(p)
     std_imp = imp.mean(1).std(0) if imp.size else np.zeros(p)
     stab = (imp > 1e-4).mean((0, 1)) if imp.size else np.zeros(p)
+
+    # ---- 逐阶滞后剖面（Top-K 变量）：补神经证据缺失的滞后 ----
+    lag_profiles: dict[int, list[float]] = {}
+    if lag_topk and lag_topk > 0 and fold_ctx and max_lag >= 2:
+        _exclude = {str(x) for x in (lag_exclude or [])}
+        order = [v for v in np.argsort(-mean_imp)
+                 if v != target_idx and prep.columns[int(v)] not in _exclude][:int(lag_topk)]
+        if order:
+            say(f"  逐阶置换：Top-{len(order)} 变量 × {max_lag} 阶（每折最多 "
+                f"{lag_profile_max_points} 点）")
+            acc = {int(v): np.zeros(max_lag, dtype=float) for v in order}
+            n_runs = 0
+            for ctx in fold_ctx:
+                ite = np.asarray(ctx["ite"])
+                stride = max(1, int(np.ceil(len(ite) / max(1, lag_profile_max_points))))
+                ite_sub = ite[::stride]
+                _, Xte_sub = design(ite_sub)
+                Xte_sub = (Xte_sub - ctx["mu"]) / ctx["sd"]
+                yte_sub = (X[ite_sub, target_idx] - ctx["y_mu"]) / ctx["y_sd"]
+                Xt = torch.tensor(Xte_sub, dtype=torch.float32)
+                yt = torch.tensor(yte_sub, dtype=torch.float32)
+                g = torch.Generator()
+                g.manual_seed(4242)
+                for net in ctx["nets"]:
+                    net.eval()
+                    with torch.no_grad():
+                        base = float(F.mse_loss(net(Xt), yt))
+                    for v in order:
+                        for k in range(1, max_lag + 1):
+                            col = (k - 1) * p + int(v)
+                            Xp = Xt.clone()
+                            perm = torch.randperm(len(Xp), generator=g)
+                            Xp[:, col] = Xp[perm, col]
+                            with torch.no_grad():
+                                delta = float(F.mse_loss(net(Xp), yt)) - base
+                            acc[int(v)][k - 1] += delta
+                    n_runs += 1
+            if n_runs:
+                for v, arr in acc.items():
+                    lag_profiles[v] = [round(float(x / n_runs), 8) for x in arr]
     rows = []
     created = now_iso()
     dhash = prep.data_hash
     chash = config_hash({"method": "neural", "max_lag": max_lag, "folds": folds, "seeds": seeds,
-                         "epochs": epochs, "hidden": hidden})
+                         "epochs": epochs, "hidden": hidden, "lag_topk": lag_topk})
     chash_code = code_hash()
+    freq = int(prep.freq_min)
     for v, c in enumerate(prep.columns):
         if v == target_idx:
             continue
         if mean_imp[v] <= 0 and stab[v] <= 0:
             continue
+        prof = lag_profiles.get(v)
+        if prof:
+            best = int(np.argmax(prof)) + 1
+            lag_point = float(best * freq)
+            lag_low = float(max(1, best - 1) * freq)
+            lag_high = float(min(max_lag, best + 1) * freq)
+            boundary = bool(best in (1, max_lag))
+        else:
+            lag_point = lag_low = lag_high = np.nan
+            boundary = False
+        detail_obj: dict[str, Any] = {
+            "test_r2_mean": float(np.mean(r2s)) if r2s else None,
+            "test_r2_std": float(np.std(r2s)) if r2s else None,
+        }
+        if prof:
+            detail_obj["lag_profile"] = prof
+            detail_obj["lag_source"] = "per-lag permutation (top-k)"
         rows.append({
             "evidence_id": f"EV-N-{len(rows)+1:04d}",
             "method": "neural",
@@ -726,11 +797,11 @@ def neural_granger(
             "score_type": "delta_mse",
             "p_value": np.nan,
             "stability": float(stab[v]),
-            "lag_point": np.nan,
-            "lag_low": np.nan,
-            "lag_high": np.nan,
+            "lag_point": lag_point,
+            "lag_low": lag_low,
+            "lag_high": lag_high,
             "lag_unit": "min",
-            "boundary_flag": False,
+            "boundary_flag": boundary,
             "n_samples": int(len(Xte)),
             "n_folds": int(len(edges) - 1),
             "seed_mean": float(mean_imp[v]),
@@ -740,12 +811,12 @@ def neural_granger(
             "config_hash": chash,
             "code_hash": chash_code,
             "created_at": created,
-            "detail": json.dumps({"test_r2_mean": float(np.mean(r2s)) if r2s else None,
-                                  "test_r2_std": float(np.std(r2s)) if r2s else None}, ensure_ascii=False),
+            "detail": json.dumps(detail_obj, ensure_ascii=False),
         })
     metrics = {"test_r2_mean": float(np.mean(r2s)) if r2s else None,
                "test_r2_std": float(np.std(r2s)) if r2s else None,
-               "n_folds": int(len(edges) - 1), "seeds": int(seeds)}
+               "n_folds": int(len(edges) - 1), "seeds": int(seeds),
+               "lag_profile_vars": len(lag_profiles)}
     return pd.DataFrame(rows, columns=EVIDENCE_COLS), metrics
 
 

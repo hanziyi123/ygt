@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -76,7 +76,7 @@ img.graph{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:
 <header>
   <div>
     <h1>LIC1019B 因果图流程化操作台</h1>
-    <div class="sub">工艺先验 → 三法证据 → 工艺评审 → 校验锁定 → 模型导出</div>
+    <div class="sub">工艺先验 → 两法证据 → 工艺评审 → 校验锁定 → 模型导出</div>
   </div>
   <div class="sub">v0.1.0 · 本地演示</div>
 </header>
@@ -84,7 +84,7 @@ img.graph{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:
   <section class="steps" id="steps">
     <div class="step" data-step="1"><div class="num">01</div><div class="name">数据准备</div></div>
     <div class="step" data-step="2"><div class="num">02</div><div class="name">工艺先验</div></div>
-    <div class="step" data-step="3"><div class="num">03</div><div class="name">三法证据</div></div>
+    <div class="step" data-step="3"><div class="num">03</div><div class="name">两法证据</div></div>
     <div class="step" data-step="4"><div class="num">04</div><div class="name">工艺评审</div></div>
     <div class="step" data-step="5"><div class="num">05</div><div class="name">校验锁定</div></div>
     <div class="step" data-step="6"><div class="num">06</div><div class="name">导出模型输入</div></div>
@@ -119,7 +119,7 @@ img.graph{width:100%;border:1px solid var(--line);border-radius:10px;margin-top:
     </div>
 
     <div id="step3" class="hidden">
-      <h2>3. 三法证据</h2>
+      <h2>3. 两法证据</h2>
       <p>线性、神经、v2 是三种证据源，不做简单投票。当前先使用 v2 结果作为主图证据。</p>
       <img class="graph" src="outputs/causal_graph.png" alt="当前因果图">
       <div class="grid">

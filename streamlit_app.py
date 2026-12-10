@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""因果图流程化操作台：通用三法建图 + 工艺评审 + 校验 + 模型导出。
+"""因果图流程化操作台：通用两法建图（线性 / 神经证据）+ 工艺评审 + 校验 + 模型导出。
 
 后台算法在 engine.py；本文件只负责交互和状态管理。
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -28,6 +29,8 @@ STATE_FILE = STATE_DIR / "current_session.json"
 CAND_PKL = STATE_DIR / "candidate.pkl"
 EV_PKL = STATE_DIR / "evidence.pkl"
 PREP_PKL = STATE_DIR / "prep.pkl"
+RUNS_DIR = STATE_DIR / "runs"          # 内容寻址运行缓存（方案A）
+RUNS_DIR.mkdir(exist_ok=True, parents=True)
 UPLOADS = ROOT / "uploads"
 DATA_STORE.mkdir(exist_ok=True, parents=True)
 STATE_DIR.mkdir(exist_ok=True, parents=True)
@@ -316,7 +319,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.title("因果图流程化操作台")
-st.caption("数据 → 工艺先验 → 三法证据 → 工艺评审 → 校验锁定 → 模型导出")
+st.caption("数据 → 工艺先验（可选）→ 两法证据 → 工艺评审 → 校验锁定 → 模型导出")
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +433,7 @@ def save_state():
             "forbidden_edges", "missing_nodes", "project_name", "quality",
             "run_meta", "validation", "validation_done", "locked", "run_dir",
             "review_rev", "last_methods", "workflow_done", "finish_error",
+            "rule_events", "prior_source",
         ]:
             payload[k] = st.session_state.get(k)
         STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
@@ -463,6 +467,7 @@ def load_state() -> bool:
                 "forbidden_edges", "missing_nodes", "project_name", "quality",
                 "run_meta", "validation", "validation_done", "locked", "run_dir",
                 "review_rev", "last_methods", "workflow_done", "finish_error",
+                "rule_events", "prior_source",
             }:
                 st.session_state[k] = v
         data_path = st.session_state.get("data_path")
@@ -534,6 +539,215 @@ def load_example():
     st.session_state.step = 2
     save_state()
     st.rerun()
+
+
+def normalize_process_prior(raw: dict, source: str) -> dict | None:
+    """把任意工艺配置文件规范成 {roles, forbidden, control, direct_parents}。
+    只认 nodes[].tag/role + process_rules 三兄弟；没有 nodes 就不算先验文件。"""
+    if not isinstance(raw, dict):
+        return None
+    roles = {}
+    for nd in raw.get("nodes") or []:
+        if not isinstance(nd, dict):
+            continue
+        tag = str(nd.get("tag", "")).strip()
+        role = str(nd.get("role", "")).strip()
+        if tag and role:
+            roles[tag] = role
+    if not roles:
+        return None
+    rules = raw.get("process_rules") or {}
+    forbidden = [tuple(x) for x in (rules.get("forbidden_edges") or [])
+                 if isinstance(x, (list, tuple)) and len(x) == 2]
+    control = [tuple(x) for x in (rules.get("control_edges") or [])
+               if isinstance(x, (list, tuple)) and len(x) == 2]
+    direct = [str(x) for x in (rules.get("direct_parents") or [])]
+    return {"roles": roles, "forbidden": forbidden, "control": control,
+            "direct_parents": direct, "source": source}
+
+
+def load_process_prior_yaml(path: Path) -> dict | None:
+    try:
+        import yaml as _yaml
+        raw = _yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return normalize_process_prior(raw, str(path))
+
+
+def discover_process_priors() -> list[dict]:
+    """通用发现：configs/*.yaml|yml 里凡含 nodes（tag/role）的文件都算工艺先验。
+    没有配置文件的工程 → 返回空列表，流程照常（只用角色表）。"""
+    out: list[dict] = []
+    cfg_dir = ROOT / "configs"
+    if cfg_dir.exists():
+        for p in sorted(list(cfg_dir.glob("*.yaml")) + list(cfg_dir.glob("*.yml"))):
+            got = load_process_prior_yaml(p)
+            if got:
+                out.append(got)
+    return out
+
+
+def log_rule_event(text: str) -> None:
+    """规则层操作留痕（工艺口径修正、角色冲突裁决）。"""
+    events = st.session_state.get("rule_events") or []
+    events.append({"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "event": text})
+    st.session_state["rule_events"] = events
+
+
+# ---------------------------------------------------------------------------
+# 方案A：内容寻址运行缓存（数据指纹 + 参数 + 代码hash + 角色 → 键）
+# ---------------------------------------------------------------------------
+
+def _sha12(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
+def engine_code_hash() -> str:
+    try:
+        return _sha12(Path(engine.__file__).resolve().read_bytes())
+    except Exception:
+        return ""
+
+
+def run_cache_key(df_path, target, roles, prior_edges, freq_min, max_lag,
+                  highpass, folds, seeds, quick, method) -> str:
+    data_fp = None
+    try:
+        if df_path and Path(df_path).exists():
+            stt = Path(df_path).stat()
+            data_fp = {"path": str(Path(df_path).resolve()),
+                       "size": int(stt.st_size), "mtime_ns": int(stt.st_mtime_ns)}
+    except Exception:
+        data_fp = None
+    prior_norm = sorted(
+        [{k: str(v) for k, v in e.items()} for e in (prior_edges or [])],
+        key=lambda x: (x.get("src", ""), x.get("dst", "")),
+    )
+    payload = {
+        "data": data_fp,
+        "target": str(target),
+        "roles": {k: str((roles or {})[k]) for k in sorted(roles or {})},
+        "prior": prior_norm,
+        "freq": int(freq_min), "max_lag": int(max_lag),
+        "highpass": float(highpass or 0),
+        "folds": int(folds), "seeds": int(seeds), "quick": bool(quick),
+        "method": str(method),
+        "engine": engine_code_hash(),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _prune_runs(keep: int = 40) -> None:
+    try:
+        dirs = [p for p in RUNS_DIR.iterdir() if p.is_dir()]
+        dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in dirs[keep:]:
+            shutil.rmtree(old, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def save_run_cache(key: str, meta: dict, evidence: pd.DataFrame,
+                   candidate: pd.DataFrame) -> Path | None:
+    d = RUNS_DIR / key[:24]
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        evidence.to_pickle(d / "evidence.pkl")
+        candidate.to_pickle(d / "candidate.pkl")
+        meta = dict(meta)
+        meta["key"] = key
+        meta.setdefault("created_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        (d / "meta.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        _prune_runs()
+        return d
+    except Exception:
+        return None
+
+
+def load_run_cache_dir(d: Path) -> dict | None:
+    try:
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        ev = pd.read_pickle(d / "evidence.pkl")
+        cand = pd.read_pickle(d / "candidate.pkl")
+        return {"meta": meta, "evidence": ev, "candidate": cand}
+    except Exception:
+        return None
+
+
+def load_run_cache(key: str) -> dict | None:
+    return load_run_cache_dir(RUNS_DIR / key[:24])
+
+
+def list_run_history(limit: int = 40) -> list[dict]:
+    out: list[dict] = []
+    if not RUNS_DIR.exists():
+        return out
+    dirs = [p for p in RUNS_DIR.iterdir() if p.is_dir()]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for d in dirs[:limit]:
+        try:
+            m = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            label = (f"{m.get('created_at', '?')} · {m.get('method', '?')} · "
+                     f"{m.get('freq_min', '?')}min/{m.get('max_lag', '?')}点 · "
+                     f"候选 {m.get('n_candidate', '?')} · {m.get('elapsed_sec', '?')}s")
+            out.append({"dir": d, "meta": m, "label": label})
+        except Exception:
+            continue
+    return out
+
+
+def postprocess_candidate(cand: pd.DataFrame, roles: dict, target: str,
+                          forbidden: list | None) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """工艺约束层后处理（可选约束，全通用）：
+    禁止边剔除、角色冲突降级观察、先验无证据边降级 needs_data。"""
+    conflicts, prior_only = [], []
+    if cand is None or len(cand) == 0:
+        return cand, conflicts, prior_only
+    cand = cand.copy()
+    forbidden_set = set(map(tuple, forbidden or []))
+    for i, r in cand.iterrows():
+        src, dst, etype = str(r["src"]), str(r["dst"]), str(r["edge_type"])
+        if (src, dst) in forbidden_set:
+            cand.at[i, "review_status"] = "剔除"
+            cand.at[i, "process_status"] = "禁止边"
+            cand.at[i, "comment"] = (str(r.get("comment") or "")
+                                     + " [硬约束: 工艺禁止边]").strip()
+            continue
+        if etype == "process" and dst == target:
+            src_role = roles.get(src, "unused")
+            if src_role in {"downstream", "control_mv"}:
+                cand.at[i, "review_status"] = "观察"
+                cand.at[i, "process_status"] = "角色冲突"
+                cand.at[i, "comment"] = (str(r.get("comment") or "")
+                                         + f" [角色冲突: 数据方向 {src}→目标, "
+                                           f"工艺角色={role_label(src_role)}, 已降级观察]").strip()
+                conflicts.append(f"{src}（工艺={role_label(src_role)}，数据=→目标）")
+            elif pd.isna(r.get("linear_score")) and pd.isna(r.get("neural_score")):
+                cand.at[i, "review_status"] = "观察"
+                cand.at[i, "process_status"] = "needs_data"
+                cand.at[i, "comment"] = (str(r.get("comment") or "")
+                                         + " [工艺先验声明, 缺数据证据, 建议补数据/阶跃试验]").strip()
+                prior_only.append(f"{src}→{dst}")
+    return cand, conflicts, prior_only
+
+
+def role_direction_audit(evidence: pd.DataFrame | None, roles: dict, target: str) -> list[str]:
+    """对比数据方向与工艺角色：上游变量若被数据判成『目标→它』，方向可疑。"""
+    out: list[str] = []
+    if evidence is None or len(evidence) == 0 or "method" not in evidence.columns:
+        return out
+    ev = evidence[evidence["method"] == "linear"]
+    for _, r in ev.iterrows():
+        src, dst = str(r["src"]), str(r["dst"])
+        if dst == target and roles.get(src) == "downstream":
+            out.append(f"{src}：工艺=下游，数据给出 {src}→目标")
+        if src == target and roles.get(dst) == "upstream":
+            out.append(f"{dst}：工艺=上游，数据给出 目标→{dst}")
+    return sorted(set(out))
 
 
 def current_numeric_columns() -> list[str]:
@@ -694,6 +908,70 @@ elif step == 2:
             with c2:
                 st.metric("候选变量", len([c for c in num_cols if c != target]))
 
+            # ---- 工艺口径核对（可选：发现到配置文件才出现） ----
+            priors = discover_process_priors()
+            up_prior = st.file_uploader("可选：上传工艺配置文件（yaml；nodes 段含 tag/role 即生效）",
+                                        type=["yaml", "yml"], key="prior_yaml")
+            if up_prior is not None:
+                try:
+                    import yaml as _yaml
+                    got = normalize_process_prior(_yaml.safe_load(up_prior.read()), up_prior.name)
+                    if got:
+                        st.session_state["uploaded_prior"] = got
+                    else:
+                        st.warning("该 yaml 不含 nodes[tag/role]，未作为工艺先验使用。")
+                except Exception as e:
+                    st.warning(f"yaml 解析失败：{e}")
+            if st.session_state.get("uploaded_prior"):
+                priors = [st.session_state["uploaded_prior"]] + priors
+            if priors:
+                st.markdown("##### 工艺口径核对（工艺文件 vs 页面角色）")
+                labels = [Path(q["source"]).name for q in priors]
+                pick = st.selectbox("使用的工艺配置文件", labels, key="prior_pick") if len(labels) > 1 else labels[0]
+                pc = priors[labels.index(pick)] if len(labels) > 1 else priors[0]
+                st.session_state["active_prior"] = pc
+                st.caption(f"来源：{pc['source']}；节点 {len(pc['roles'])} 个，"
+                           f"禁止边 {len(pc['forbidden'])} 条，控制边 {len(pc['control'])} 条")
+                cmp_rows = []
+                for tag, yrole in pc["roles"].items():
+                    if tag == target:
+                        cmp_rows.append({"位号": tag, "工艺文件": "目标",
+                                         "当前角色": "目标", "判定": "✅ 一致"})
+                    elif tag not in num_cols:
+                        cmp_rows.append({"位号": tag, "工艺文件": role_label(yrole),
+                                         "当前角色": "—（数据无此列）", "判定": "⚠ 缺列"})
+                    else:
+                        cur_key = st.session_state.roles.get(tag, "unused")
+                        ok = cur_key == yrole
+                        cmp_rows.append({"位号": tag, "工艺文件": role_label(yrole),
+                                         "当前角色": role_label(cur_key),
+                                         "判定": "✅ 一致" if ok else "❌ 冲突"})
+                cmp_df = pd.DataFrame(cmp_rows)
+                st.dataframe(cmp_df, use_container_width=True, hide_index=True, height=280)
+                n_conf = int((cmp_df["判定"] == "❌ 冲突").sum())
+                if n_conf:
+                    st.warning(f"{n_conf} 个角色与工艺文件不一致；工艺口径优先，建议一键修正。")
+                cA, cB = st.columns([1, 1.4])
+                with cA:
+                    if st.button("按工艺文件修正角色（推荐）", type="primary",
+                                 use_container_width=True):
+                        new_roles = {t: r for t, r in pc["roles"].items()
+                                     if t != target and t in num_cols}
+                        st.session_state.roles = new_roles
+                        st.session_state.forbidden_edges = [tuple(x) for x in pc["forbidden"]]
+                        st.session_state["prior_source"] = pc["source"]
+                        st.session_state.pop("roles_editor", None)
+                        log_rule_event(f"按工艺文件修正角色 {len(new_roles)} 个；"
+                                       f"载入禁止边 {pc['forbidden']}")
+                        save_state()
+                        st.rerun()
+                with cB:
+                    st.caption("修正会同时载入禁止边/控制边，⑤校验自动拦截；"
+                               "若选择保留页面设置，请在下表备注写明原因（随会话保存）。")
+            else:
+                st.caption("未检测到工艺配置文件：本步只需设置角色即可，③直接运行分析出图。"
+                           "（工艺约束是可选增强，不是前置条件。）")
+
             st.markdown("##### 自动建议角色（可选）")
             st.caption("按位号后缀 + 领先/滞后相关给建议；建议是什么角色就填入什么角色。")
             if st.button("根据数据自动建议角色", use_container_width=True):
@@ -729,10 +1007,10 @@ elif step == 2:
             st.caption("角色会约束方向：下游/控制变量不能作为已确认父节点；上游变量可沿先验路径进入图。")
             if not st.session_state.roles and not st.session_state.prior_edges:
                 st.warning("仅凭数据表只能得到线性/神经的统计候选，不能确定工艺上下游。"
-                           "v2 工艺约束图需要先设置角色，或上传点位表/P&ID/先验边表。")
+                           "请先设角色（或按上方工艺文件一键修正），或上传点位表/P&ID/先验边表。")
             elif st.session_state.roles and all(v == "upstream" for v in st.session_state.roles.values()):
                 st.warning("当前所有变量都是“上游”。如果这是默认值而不是工艺判断，"
-                           "v2 会把它们全部当成直接指向目标，请重新区分直接父节点/下游/控制变量。")
+                           "请重新区分直接父节点/下游/控制变量，否则角色纠偏无从判断。")
             rows = []
             for c in [x for x in num_cols if x != target]:
                 rows.append({
@@ -758,7 +1036,8 @@ elif step == 2:
             )
 
             with st.expander("可选：上传工艺先验边表（CSV）", expanded=False):
-                st.caption("列建议：src,dst,lag_low,lag_high,edge_type,reason。不上传时，v2 图仅按角色约束生成。")
+                st.caption("列建议：src,dst,lag_low,lag_high,edge_type,reason。先验边会作为“工艺声明边”进入候选表，"
+                           "缺数据证据时降级观察（needs_data）。")
                 prior_file = st.file_uploader("工艺先验边表", type=["csv"], key="prior_csv")
                 if prior_file is not None:
                     try:
@@ -780,6 +1059,15 @@ elif step == 2:
                             roles[r["变量"]] = k
                     st.session_state.target = target
                     st.session_state.roles = roles
+                    _pc = st.session_state.get("active_prior")
+                    if _pc:
+                        _mismatch = [
+                            f"{t}: 文件={role_label(_pc['roles'][t])} 页面={role_label(roles.get(t, 'unused'))}"
+                            for t in _pc["roles"]
+                            if t != target and t in num_cols and roles.get(t, "unused") != _pc["roles"][t]
+                        ]
+                        if _mismatch:
+                            log_rule_event("保存角色时与工艺文件不一致：" + "；".join(_mismatch))
                     reset_analysis()
                     st.success(f"已保存：目标 {target}，{len(roles)} 个变量有角色。")
             with c2:
@@ -804,10 +1092,10 @@ elif step == 2:
 # ---------------------------------------------------------------------------
 
 elif step == 3:
-    st.subheader("③ 因果图构建：三法证据")
+    st.subheader("③ 因果图构建：证据计算（线性 / 神经）")
     st.markdown(
-        '<div class="small-note">三种方法不是三张最终图，而是三条证据流。'
-        '先跑线性/v2，再按需跑神经；结果会保留在候选边表里，供工艺评审。</div>',
+        '<div class="small-note">工艺约束（角色、禁止边、控制边）已在②步就位，本步只算数据证据。'
+        '线性与神经是两条证据流，合并进候选边表后供④工艺评审；候选层会按工艺角色做方向核对与降级。</div>',
         unsafe_allow_html=True,
     )
     df = st.session_state.raw_df
@@ -818,7 +1106,8 @@ elif step == 3:
     else:
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            method = st.selectbox("建图方法", ["线性 Granger", "神经 Granger", "v2/工艺约束图", "三法证据"])
+            method = st.selectbox("证据方法", ["线性 Granger", "神经 Granger", "两法证据"],
+                                  help="工艺约束不占方法位：角色/禁止边已作为过滤器在候选层生效。")
         with c2:
             freq_min = st.selectbox("重采样", [1, 5, 10], index=1,
                                     format_func=lambda x: f"{x} min")
@@ -846,89 +1135,153 @@ elif step == 3:
 
         st.caption(f"滞后窗口：{max_lag * freq_min} min；数据：{len(st.session_state.raw_df):,} 行。")
 
-        if st.button("运行分析", type="primary", use_container_width=True):
-            reset_analysis()
-            t0 = time.time()
-            try:
-                with st.status("正在准备数据…", expanded=True) as status:
-                    status.write("清洗、重采样、对齐…")
-                    prep = engine.prepare_data(
-                        df, target=st.session_state.target, time_col=st.session_state.time_col,
-                        freq_min=freq_min, highpass_hours=highpass,
-                        progress=status.write,
-                    )
-                    st.session_state.prep = prep
-                    st.session_state.quality = prep.quality
-                    status.write(f"有效样本：{len(prep.data):,} 行 × {len(prep.columns)} 列；hash={prep.data_hash[:20]}…")
-
-                    evidence_parts = []
-                    methods = []
-                    if method in {"线性 Granger", "v2/工艺约束图", "三法证据"}:
-                        status.write("运行线性条件 Granger…")
-                        focus = {st.session_state.target}
-                        focus |= {e.get("dst") for e in st.session_state.prior_edges
-                                  if e.get("dst") in prep.columns}
-                        status.write("边目标：主目标 + 先验路径中间变量（不是多个最终目标）")
-                        lin = engine.linear_granger(prep, max_lag=max_lag, folds=folds,
-                                                    focus_nodes=focus, progress=status.write)
-                        evidence_parts.append(lin)
-                        methods.append("linear")
-                    if method in {"神经 Granger", "三法证据"}:
-                        status.write("运行神经 Granger（MLP + 置换重要性）…")
-                        neu, metrics = engine.neural_granger(
-                            prep, max_lag=max_lag, folds=min(3, folds), seeds=seeds,
-                            epochs=80 if quick else 140, patience=10 if quick else 15,
-                            progress=status.write,
-                        )
-                        evidence_parts.append(neu)
-                        methods.append("neural")
-                        st.session_state["neural_metrics"] = metrics
-                    if method in {"v2/工艺约束图", "三法证据"}:
-                        status.write("运行 v2/工艺约束图…")
-                        lin_for_v2 = next((e for e in evidence_parts if len(e) and e.iloc[0]["method"] == "linear"), None)
-                        neu_for_v2 = next((e for e in evidence_parts if len(e) and e.iloc[0]["method"] == "neural"), None)
-                        v2 = engine.v2_process_graph(
-                            prep, st.session_state.roles, st.session_state.prior_edges,
-                            linear_evidence=lin_for_v2, neural_evidence=neu_for_v2,
-                            progress=status.write,
-                        )
-                        evidence_parts.append(v2)
-                        methods.append("v2")
-
-                    evidence = pd.concat(evidence_parts, ignore_index=True) if evidence_parts else pd.DataFrame()
-                    # The selected method must actually change the candidate graph.
-                    # Previously every method was unioned with the same prior edges,
-                    # which made linear / neural / v2 look identical.
-                    if method == "线性 Granger" and len(evidence):
-                        graph_evidence = evidence[evidence["method"] == "linear"]
-                        graph_prior = []
-                    elif method == "神经 Granger" and len(evidence):
-                        graph_evidence = evidence[evidence["method"] == "neural"]
-                        graph_prior = []
-                    elif method == "v2/工艺约束图" and len(evidence):
-                        graph_evidence = evidence[evidence["method"] == "v2"]
-                        graph_prior = st.session_state.prior_edges
+        # ---- 运行历史（内容寻址缓存，恢复不重算）----
+        _hist = list_run_history()
+        if _hist:
+            with st.expander(f"运行历史（已缓存 {len(_hist)} 次，恢复不重算）", expanded=False):
+                _labels = [h["label"] for h in _hist]
+                _pick = st.selectbox("选择一次运行", _labels, key="hist_pick")
+                if st.button("恢复该次结果", use_container_width=True):
+                    _cached = load_run_cache_dir(_hist[_labels.index(_pick)]["dir"])
+                    if _cached is None:
+                        st.warning("该缓存读取失败，请重新运行一次。")
                     else:
-                        graph_evidence = evidence
-                        graph_prior = st.session_state.prior_edges
-                    candidate = engine.build_candidate_edges(
-                        prep, st.session_state.roles, graph_evidence,
-                        prior_edges=graph_prior,
-                        forbidden_edges=st.session_state.forbidden_edges,
+                        st.session_state.evidence = _cached["evidence"]
+                        st.session_state.candidate = _cached["candidate"]
+                        st.session_state.run_meta = _cached["meta"]
+                        st.session_state.last_methods = _cached["meta"].get("methods", [])
+                        st.session_state.cache_hit = _cached["meta"].get("created_at", "")
+                        for _k, _v in {"validation": None, "validation_done": False,
+                                       "locked": False, "run_dir": None}.items():
+                            st.session_state[_k] = _v
+                        try:
+                            _prep = engine.prepare_data(
+                                df, target=st.session_state.target,
+                                time_col=st.session_state.time_col,
+                                freq_min=int(_cached["meta"].get("freq_min", 5)),
+                                highpass_hours=float(_cached["meta"].get("highpass_hours", 0) or 0),
+                            )
+                            st.session_state.prep = _prep
+                            st.session_state.quality = _prep.quality
+                        except Exception:
+                            pass
+                        save_state()
+                        st.rerun()
+
+        if st.button("运行分析", type="primary", use_container_width=True):
+            # 只失效校验/锁定，不清证据——缓存负责复用
+            for _k, _v in {"validation": None, "validation_done": False,
+                           "locked": False, "run_dir": None,
+                           "workflow_done": False, "finish_error": False}.items():
+                st.session_state[_k] = _v
+            t0 = time.time()
+            _ckey = run_cache_key(
+                st.session_state.get("data_path"), st.session_state.target,
+                st.session_state.roles, st.session_state.prior_edges,
+                freq_min, max_lag, highpass, folds, seeds, quick, method,
+            )
+            _hit = load_run_cache(_ckey)
+            if _hit is not None:
+                try:
+                    _prep = engine.prepare_data(
+                        df, target=st.session_state.target,
+                        time_col=st.session_state.time_col,
+                        freq_min=freq_min, highpass_hours=highpass,
                     )
-                    st.session_state.evidence = evidence
-                    st.session_state.candidate = candidate
-                    st.session_state.last_methods = methods
-                    st.session_state.run_meta = {
-                        "method": method, "freq_min": freq_min, "max_lag": max_lag,
-                        "highpass_hours": highpass, "folds": folds, "seeds": seeds,
-                        "elapsed_sec": round(time.time() - t0, 1),
-                        "n_evidence": len(evidence), "n_candidate": len(candidate),
-                    }
-                    status.update(label=f"完成：{len(evidence)} 条证据，{len(candidate)} 条候选边，"
-                                        f"{time.time()-t0:.1f}s", state="complete")
-            except Exception as e:
-                st.exception(e)
+                    st.session_state.prep = _prep
+                    st.session_state.quality = _prep.quality
+                except Exception:
+                    pass
+                st.session_state.evidence = _hit["evidence"]
+                st.session_state.candidate = _hit["candidate"]
+                st.session_state.run_meta = _hit["meta"]
+                st.session_state.last_methods = _hit["meta"].get("methods", [])
+                st.session_state.cache_hit = _hit["meta"].get("created_at", "")
+                save_state()
+            else:
+                st.session_state.cache_hit = ""
+                try:
+                    with st.status("正在准备数据…", expanded=True) as status:
+                        status.write("清洗、重采样、对齐…")
+                        prep = engine.prepare_data(
+                            df, target=st.session_state.target, time_col=st.session_state.time_col,
+                            freq_min=freq_min, highpass_hours=highpass,
+                            progress=status.write,
+                        )
+                        st.session_state.prep = prep
+                        st.session_state.quality = prep.quality
+                        status.write(f"有效样本：{len(prep.data):,} 行 × {len(prep.columns)} 列；hash={prep.data_hash[:20]}…")
+
+                        evidence_parts = []
+                        methods = []
+                        if method in {"线性 Granger", "两法证据"}:
+                            status.write("运行线性条件 Granger…")
+                            focus = {st.session_state.target}
+                            focus |= {e.get("dst") for e in st.session_state.prior_edges
+                                      if e.get("dst") in prep.columns}
+                            status.write("边目标：主目标 + 先验路径中间变量（不是多个最终目标）")
+                            lin = engine.linear_granger(prep, max_lag=max_lag, folds=folds,
+                                                        focus_nodes=focus, progress=status.write)
+                            evidence_parts.append(lin)
+                            methods.append("linear")
+                        if method in {"神经 Granger", "两法证据"}:
+                            status.write("运行神经 Granger（MLP + 置换重要性）…")
+                            neu, metrics = engine.neural_granger(
+                                prep, max_lag=max_lag, folds=min(3, folds), seeds=seeds,
+                                epochs=80 if quick else 140, patience=10 if quick else 15,
+                                progress=status.write,
+                            )
+                            evidence_parts.append(neu)
+                            methods.append("neural")
+                            st.session_state["neural_metrics"] = metrics
+
+                        evidence = pd.concat(evidence_parts, ignore_index=True) if evidence_parts else pd.DataFrame()
+                        # 所选方法决定候选表装哪些证据；先验边只在两法模式下并入。
+                        if method == "线性 Granger" and len(evidence):
+                            graph_evidence = evidence[evidence["method"] == "linear"]
+                            graph_prior = []
+                        elif method == "神经 Granger" and len(evidence):
+                            graph_evidence = evidence[evidence["method"] == "neural"]
+                            graph_prior = []
+                        else:
+                            graph_evidence = evidence
+                            graph_prior = st.session_state.prior_edges
+                        candidate = engine.build_candidate_edges(
+                            prep, st.session_state.roles, graph_evidence,
+                            prior_edges=graph_prior,
+                            forbidden_edges=st.session_state.forbidden_edges,
+                        )
+                        # 工艺约束层后处理（原 v2 方法位）：禁止边剔除、角色冲突降级、先验无证据降级
+                        candidate, conflicts, prior_only = postprocess_candidate(
+                            candidate, st.session_state.roles, st.session_state.target,
+                            st.session_state.forbidden_edges,
+                        )
+                        st.session_state.role_conflicts = conflicts
+                        st.session_state.prior_only_edges = prior_only
+                        st.session_state.evidence = evidence
+                        st.session_state.candidate = candidate
+                        st.session_state.last_methods = methods
+                        st.session_state.run_meta = {
+                            "method": method, "freq_min": freq_min, "max_lag": max_lag,
+                            "highpass_hours": highpass, "folds": folds, "seeds": seeds,
+                            "elapsed_sec": round(time.time() - t0, 1),
+                            "n_evidence": len(evidence), "n_candidate": len(candidate),
+                            "methods": methods,
+                        }
+                        status.update(label=f"完成：{len(evidence)} 条证据，{len(candidate)} 条候选边，"
+                                            f"{time.time()-t0:.1f}s", state="complete")
+
+                    # 写入内容寻址缓存（键已含数据指纹/参数/角色/engine hash）
+                    _meta = dict(st.session_state.run_meta)
+                    _meta.update({
+                        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "data_hash": getattr(prep, "data_hash", ""),
+                        "quality": st.session_state.quality,
+                        "methods": methods,
+                    })
+                    save_run_cache(_ckey, _meta, evidence, candidate)
+                except Exception as e:
+                    st.exception(e)
 
         if st.session_state.evidence is not None:
             ev = st.session_state.evidence
@@ -939,19 +1292,42 @@ elif step == 3:
             m2.metric("候选边", len(cand))
             m3.metric("目标", st.session_state.target)
             m4.metric("耗时", f"{st.session_state.run_meta.get('elapsed_sec', 0)} s")
+            _hit_ts = st.session_state.get("cache_hit")
+            if _hit_ts:
+                st.caption(f"♻ 命中运行缓存（{_hit_ts} 计算，指纹一致未重算）；换参数或改角色后才会重算。")
+
+            _conf = sorted(set(st.session_state.get("role_conflicts") or []))
+            _audit = role_direction_audit(st.session_state.evidence,
+                                          st.session_state.roles,
+                                          st.session_state.target)
+            if _conf or _audit:
+                with st.expander(f"⚠ 角色-数据方向核对（冲突 {len(_conf)} 条 / 可疑 {len(_audit)} 条）",
+                                 expanded=True):
+                    if _conf:
+                        st.markdown("**候选边与工艺角色冲突（已自动降级观察）：**")
+                        for x in _conf:
+                            st.write("- " + x)
+                    if _audit:
+                        st.markdown("**数据方向与工艺角色不一致（未进候选，供核对）：**")
+                        for x in _audit[:20]:
+                            st.write("- " + x)
+                        st.caption("若是自动建议角色造成的误判，回②步改角色后重跑；"
+                                   "无工艺文件时以你的角色表为准。")
 
             st.markdown("##### 候选因果图")
             png = engine.draw_graph(cand, st.session_state.target, ROOT / "outputs" / "candidate_graph.png",
                                     roles=st.session_state.roles,
-                                    title=f"{st.session_state.project_name} · {method}")
+                                    title=f"{st.session_state.project_name} · "
+                                          f"{st.session_state.run_meta.get('method', method)}")
             if png and png.exists():
                 st.image(str(png), use_container_width=True)
-                st.caption(f"当前图只展示「{method}」的证据；切换方法后需要重新点“运行分析”。")
+                st.caption(f"当前图 =「{st.session_state.run_meta.get('method', method)}」的候选边；"
+                           "切换方法再点“运行分析”，命中缓存时秒开、不重算。")
             else:
                 detail = getattr(engine, "LAST_DRAW_ERROR", "") or "matplotlib/networkx 未安装"
                 st.warning(f"图预览失败：{detail}")
 
-            tabs = st.tabs(["候选边", "证据明细", "数据质量"])
+            tabs = st.tabs(["候选边", "证据明细", "数据质量", "工艺拓扑"])
             with tabs[0]:
                 if len(cand):
                     show = cand[["edge_id", "src", "dst", "edge_type", "method_sources",
@@ -968,6 +1344,34 @@ elif step == 3:
                     st.dataframe(show, use_container_width=True, hide_index=True, height=360)
             with tabs[2]:
                 st.json(st.session_state.quality or {})
+            with tabs[3]:
+                st.caption("仅由②步角色表生成（无统计强度）：谁按工艺应当影响谁，用于评审开场对照。")
+                tgt = st.session_state.target
+                topo_rows = []
+                for var, role in st.session_state.roles.items():
+                    if var == tgt:
+                        continue
+                    if role == "upstream":
+                        topo_rows.append({"src": var, "dst": tgt, "edge_type": "process"})
+                    elif role == "downstream":
+                        topo_rows.append({"src": tgt, "dst": var, "edge_type": "downstream"})
+                    elif role == "control_mv":
+                        topo_rows.append({"src": tgt, "dst": var, "edge_type": "control"})
+                if topo_rows:
+                    tdf = pd.DataFrame(topo_rows)
+                    tdf.insert(0, "edge_id", [f"T{i:03d}" for i in range(1, len(tdf) + 1)])
+                    tdf["review_status"] = "观察"
+                    for col in ("lag_low", "lag_high", "importance", "linear_score", "neural_score"):
+                        tdf[col] = np.nan
+                    tp = engine.draw_graph(tdf, tgt, ROOT / "outputs" / "process_topology.png",
+                                           roles=st.session_state.roles,
+                                           title="工艺拓扑（角色表，无强度）")
+                    if tp and tp.exists():
+                        st.image(str(tp), use_container_width=True)
+                    else:
+                        st.warning(f"拓扑图绘制失败：{getattr(engine, 'LAST_DRAW_ERROR', '') or '未知原因'}")
+                else:
+                    st.info("角色表为空，无法生成工艺拓扑。")
 
             if len(cand) and st.button("进入工艺评审", type="primary"):
                 go(4)# ---------------------------------------------------------------------------
