@@ -20,7 +20,7 @@ LIC1019B 只是内置示例项目，代码路径不绑定具体装置；任意�
 
 ③ 因果图构建
    设置重采样、最大滞后、高通、折数、seed
-   选择方法：线性 Granger / 神经 Granger / v2工艺约束图 / 三法证据
+   选择方法：线性 Granger / 神经 Granger / 两法证据（v2 工艺约束在候选层作为过滤器生效）
    真正执行算法，生成证据长表和候选边表
 
 ④ 工艺评审
@@ -85,7 +85,7 @@ uv sync
 ```text
 cause_effect/
 ├── streamlit_app.py        # 操作台（调用 engine.py）
-├── engine.py               # 通用三法引擎：数据准备 / 线性 / 神经 / v2 / 融合 / 校验 / 导出
+├── engine.py               # 两法证据引擎：数据准备 / 线性 / 神经 / v2 过滤 / 校验 / 导出
 ├── causalflow.py           # CLI 版流程（读已有 v2 边表，作为兼容入口）
 ├── draw_graph.py           # 旧图绘制脚本（未被 UI 调用）
 ├── app.html                # 静态演示页（未被 UI 调用）
