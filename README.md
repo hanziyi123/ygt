@@ -60,18 +60,27 @@ http://127.0.0.1:8502
 
 关闭 `causalflow-server` 窗口即可停止服务。
 
-### 手动启动
+### 手动启动（uv）
 
-```bash
-cd causalflow_mvp
-pip install -r requirements.txt
-python -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
+首次安装：uv 建虚拟环境 + 装依赖，比 pip 快一个数量级（并行下载 + 全局缓存）：
+
+```powershell
+uv venv .venv
+uv pip install -r requirements.txt -p .venv
 ```
+
+启动：
+
+```powershell
+.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
+```
+
+> 未安装 uv：`pip install uv`，装一次即可。
 
 ### 局域网访问
 
-```bash
-python -m streamlit run streamlit_app.py --server.port 8502 --server.address 0.0.0.0 --server.headless true
+```powershell
+.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8502 --server.address 0.0.0.0 --server.headless true
 ```
 
 其他人访问 `http://你的局域网IP:8502`，需要本机常开并放行防火墙端口。
@@ -79,7 +88,7 @@ python -m streamlit run streamlit_app.py --server.port 8502 --server.address 0.0
 ## 目录结构
 
 ```text
-causalflow_mvp/
+cause_effect/
 ├── streamlit_app.py        # 操作台（调用 engine.py）
 ├── engine.py               # 通用三法引擎：数据准备 / 线性 / 神经 / v2 / 融合 / 校验 / 导出
 ├── causalflow.py           # CLI 版流程（读已有 v2 边表，作为兼容入口）
