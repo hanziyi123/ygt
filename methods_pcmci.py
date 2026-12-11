@@ -31,14 +31,18 @@ def _make_test(ci_test: str):
 
 
 def _run_pcmci(X: np.ndarray, var_names: list[str], tau_max: int,
-               alpha_pc: float, alpha_mci: float, ci_test: str):
+               alpha_pc: float, alpha_mci: float, ci_test: str,
+               max_conds_dim: int = 3, max_conds_py: int = 2, max_conds_px: int = 2):
     from tigramite import data_processing as pp
     from tigramite.pcmci import PCMCI
 
     dataframe = pp.DataFrame(X, var_names=var_names)
     pcmci = PCMCI(dataframe=dataframe, cond_ind_test=_make_test(ci_test), verbosity=0)
     res = pcmci.run_pcmci(tau_min=0, tau_max=int(tau_max),
-                          pc_alpha=float(alpha_pc), alpha_level=float(alpha_mci))
+                          pc_alpha=float(alpha_pc), alpha_level=float(alpha_mci),
+                          max_conds_dim=int(max_conds_dim),
+                          max_conds_py=int(max_conds_py),
+                          max_conds_px=int(max_conds_px))
     return res["p_matrix"], res["val_matrix"]
 
 
@@ -49,16 +53,25 @@ def pcmci_evidence(
     alpha_pc: float = 0.05,
     alpha_mci: float = 0.01,
     ci_test: str = "parcorr",
+    max_conds_dim: int = 3,
+    max_conds_py: int = 2,
+    max_conds_px: int = 2,
+    max_points: int = 20000,
     progress: Callable[[str], None] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     say = progress or (lambda _: None)
     X = prep.matrix()
-    n, p = X.shape
-    tau_max = max(1, min(int(max_lag), n // 20))
-    say(f"PCMCI（{ci_test}）：{p} 变量，{n} 点，tau_max={tau_max}，折数 {folds}")
+    n0, p = X.shape
+    tau_max = max(1, min(int(max_lag), n0 // 20))
+    stride = max(1, int(np.ceil(n0 / max(1, max_points))))
+    X = X[::stride]
+    n = len(X)
+    say(f"PCMCI（{ci_test}）：{p} 变量，{n} 点（原 {n0}，步长 {stride}），tau_max={tau_max}，"
+        f"条件集上限 {max_conds_dim}/{max_conds_py}，折数 {folds}")
 
     t0 = time.time()
-    pmat, vmat = _run_pcmci(X, list(prep.columns), tau_max, alpha_pc, alpha_mci, ci_test)
+    pmat, vmat = _run_pcmci(X, list(prep.columns), tau_max, alpha_pc, alpha_mci, ci_test,
+                            max_conds_dim, max_conds_py, max_conds_px)
     say(f"  全量完成：{time.time()-t0:.1f}s")
 
     # 折稳定性：连续时间块
@@ -69,7 +82,8 @@ def pcmci_evidence(
         if len(seg) < 60:
             continue
         try:
-            pf, _ = _run_pcmci(seg, list(prep.columns), tau_max, alpha_pc, alpha_mci, ci_test)
+            pf, _ = _run_pcmci(seg, list(prep.columns), tau_max, alpha_pc, alpha_mci, ci_test,
+                               max_conds_dim, max_conds_py, max_conds_px)
             fold_p.append(pf)
         except Exception as exc:
             say(f"  折 {f+1} 失败：{type(exc).__name__}: {exc}")
@@ -79,7 +93,9 @@ def pcmci_evidence(
     rows = []
     created = now_iso()
     chash = config_hash({"method": "pcmci", "tau_max": tau_max, "folds": folds,
-                         "alpha_pc": alpha_pc, "alpha_mci": alpha_mci, "ci": ci_test})
+                         "alpha_pc": alpha_pc, "alpha_mci": alpha_mci, "ci": ci_test,
+                         "max_conds_dim": max_conds_dim, "max_conds_py": max_conds_py,
+                         "max_conds_px": max_conds_px, "max_points": max_points})
     for j in range(p):            # dst
         for i in range(p):        # src
             if i == j:

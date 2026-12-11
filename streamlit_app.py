@@ -611,7 +611,7 @@ def engine_code_hash() -> str:
 
 
 def run_cache_key(df_path, target, roles, prior_edges, freq_min, max_lag,
-                  highpass, folds, seeds, quick, method) -> str:
+                  highpass, folds, seeds, quick, methods) -> str:
     data_fp = None
     try:
         if df_path and Path(df_path).exists():
@@ -632,8 +632,9 @@ def run_cache_key(df_path, target, roles, prior_edges, freq_min, max_lag,
         "freq": int(freq_min), "max_lag": int(max_lag),
         "highpass": float(highpass or 0),
         "folds": int(folds), "seeds": int(seeds), "quick": bool(quick),
-        "method": str(method),
+        "methods": sorted(str(m) for m in (methods or [])),
         "engine": engine_code_hash(),
+        "pcmci": "parcorr/0.05/0.01/2/1/1/6000",   # 适配器参数变更时同步改这里
     }
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
@@ -1092,10 +1093,10 @@ elif step == 2:
 # ---------------------------------------------------------------------------
 
 elif step == 3:
-    st.subheader("③ 因果图构建：证据计算（线性 / 神经）")
+    st.subheader("③ 因果图构建：证据计算（线性 / 神经 / PCMCI）")
     st.markdown(
         '<div class="small-note">工艺约束（角色、禁止边、控制边）已在②步就位，本步只算数据证据。'
-        '线性与神经是两条证据流，合并进候选边表后供④工艺评审；候选层会按工艺角色做方向核对与降级。</div>',
+        '三种证据流可任选组合，合并进候选边表后供④工艺评审；候选层会按工艺角色做方向核对与降级。</div>',
         unsafe_allow_html=True,
     )
     df = st.session_state.raw_df
@@ -1106,8 +1107,14 @@ elif step == 3:
     else:
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            method = st.selectbox("证据方法", ["线性 Granger", "神经 Granger", "两法证据"],
-                                  help="工艺约束不占方法位：角色/禁止边已作为过滤器在候选层生效。")
+            methods_sel = st.multiselect(
+                "证据流（可多选）",
+                ["线性 Granger", "神经 Granger", "PCMCI"],
+                default=["线性 Granger"],
+                help="勾几个跑几个；候选表取并集。PCMCI 首次运行较慢（条件独立检验+折稳定性）。",
+            )
+            if not methods_sel:
+                st.warning("至少选择一种证据流。")
         with c2:
             freq_min = st.selectbox("重采样", [1, 5, 10], index=1,
                                     format_func=lambda x: f"{x} min")
@@ -1134,6 +1141,9 @@ elif step == 3:
             quick = st.checkbox("神经快速模式（少 epoch）", value=True)
 
         st.caption(f"滞后窗口：{max_lag * freq_min} min；数据：{len(st.session_state.raw_df):,} 行。")
+        _use_linear = "线性 Granger" in methods_sel
+        _use_neural = "神经 Granger" in methods_sel
+        _use_pcmci = "PCMCI" in methods_sel
 
         # ---- 运行历史（内容寻址缓存，恢复不重算）----
         _hist = list_run_history()
@@ -1178,7 +1188,7 @@ elif step == 3:
             _ckey = run_cache_key(
                 st.session_state.get("data_path"), st.session_state.target,
                 st.session_state.roles, st.session_state.prior_edges,
-                freq_min, max_lag, highpass, folds, seeds, quick, method,
+                freq_min, max_lag, highpass, folds, seeds, quick, methods_sel,
             )
             _hit = load_run_cache(_ckey)
             if _hit is not None:
@@ -1214,7 +1224,7 @@ elif step == 3:
 
                         evidence_parts = []
                         methods = []
-                        if method in {"线性 Granger", "两法证据"}:
+                        if _use_linear:
                             status.write("运行线性条件 Granger…")
                             focus = {st.session_state.target}
                             focus |= {e.get("dst") for e in st.session_state.prior_edges
@@ -1224,24 +1234,38 @@ elif step == 3:
                                                         focus_nodes=focus, progress=status.write)
                             evidence_parts.append(lin)
                             methods.append("linear")
-                        if method in {"神经 Granger", "两法证据"}:
-                            status.write("运行神经 Granger（MLP + 置换重要性）…")
+                        if _use_neural:
+                            status.write("运行神经 Granger（MLP + 置换重要性，含 Top-5 逐阶滞后）…")
                             neu, metrics = engine.neural_granger(
                                 prep, max_lag=max_lag, folds=min(3, folds), seeds=seeds,
                                 epochs=80 if quick else 140, patience=10 if quick else 15,
+                                lag_topk=5,
+                                lag_exclude=[c for c, role in st.session_state.roles.items()
+                                             if role in {"downstream", "control_mv"}],
                                 progress=status.write,
                             )
                             evidence_parts.append(neu)
                             methods.append("neural")
                             st.session_state["neural_metrics"] = metrics
+                        if _use_pcmci:
+                            import methods_pcmci
+                            status.write("运行 PCMCI（ParCorr，条件集上限 2/1，6k 点子样本 + 3 折稳定性）…")
+                            pcm, pcm_metrics = methods_pcmci.pcmci_evidence(
+                                prep, max_lag=max_lag, folds=min(3, folds),
+                                alpha_pc=0.05, alpha_mci=0.01, ci_test="parcorr",
+                                max_conds_dim=2, max_conds_py=1, max_conds_px=1,
+                                max_points=6000, progress=status.write,
+                            )
+                            evidence_parts.append(pcm)
+                            methods.append("pcmci")
+                            st.session_state["pcmci_metrics"] = pcm_metrics
 
                         evidence = pd.concat(evidence_parts, ignore_index=True) if evidence_parts else pd.DataFrame()
-                        # 所选方法决定候选表装哪些证据；先验边只在两法模式下并入。
-                        if method == "线性 Granger" and len(evidence):
-                            graph_evidence = evidence[evidence["method"] == "linear"]
-                            graph_prior = []
-                        elif method == "神经 Granger" and len(evidence):
-                            graph_evidence = evidence[evidence["method"] == "neural"]
+                        # 单选 → 只装该法证据；多选 → 并集（先验边只在多选时并入）
+                        if len(methods_sel) == 1 and len(evidence):
+                            _only = {"线性 Granger": "linear", "神经 Granger": "neural",
+                                     "PCMCI": "pcmci"}[methods_sel[0]]
+                            graph_evidence = evidence[evidence["method"] == _only]
                             graph_prior = []
                         else:
                             graph_evidence = evidence
@@ -1262,7 +1286,8 @@ elif step == 3:
                         st.session_state.candidate = candidate
                         st.session_state.last_methods = methods
                         st.session_state.run_meta = {
-                            "method": method, "freq_min": freq_min, "max_lag": max_lag,
+                            "method": " + ".join(methods_sel) if methods_sel else "未选择",
+                            "freq_min": freq_min, "max_lag": max_lag,
                             "highpass_hours": highpass, "folds": folds, "seeds": seeds,
                             "elapsed_sec": round(time.time() - t0, 1),
                             "n_evidence": len(evidence), "n_candidate": len(candidate),
@@ -1318,11 +1343,11 @@ elif step == 3:
             png = engine.draw_graph(cand, st.session_state.target, ROOT / "outputs" / "candidate_graph.png",
                                     roles=st.session_state.roles,
                                     title=f"{st.session_state.project_name} · "
-                                          f"{st.session_state.run_meta.get('method', method)}")
+                                          f"{st.session_state.run_meta.get('method', '')}")
             if png and png.exists():
                 st.image(str(png), use_container_width=True)
-                st.caption(f"当前图 =「{st.session_state.run_meta.get('method', method)}」的候选边；"
-                           "切换方法再点“运行分析”，命中缓存时秒开、不重算。")
+                st.caption(f"当前图 =「{st.session_state.run_meta.get('method', '')}」的候选边；"
+                           "再点“运行分析”可增减证据流，命中缓存时秒开、不重算。")
             else:
                 detail = getattr(engine, "LAST_DRAW_ERROR", "") or "matplotlib/networkx 未安装"
                 st.warning(f"图预览失败：{detail}")
@@ -1331,9 +1356,11 @@ elif step == 3:
             with tabs[0]:
                 if len(cand):
                     show = cand[["edge_id", "src", "dst", "edge_type", "method_sources",
-                                "linear_score", "linear_stability", "neural_score", "lag_low", "lag_high", "importance"]].copy()
+                                "linear_score", "linear_stability", "neural_score",
+                                "pcmci_score", "lag_low", "lag_high", "importance"]].copy()
                     show.columns = ["边编号", "源变量", "目标变量", "边类型", "证据来源",
-                                    "线性ΔR²", "线性稳定性", "神经ΔMSE", "滞后下限", "滞后上限", "重要性"]
+                                    "线性ΔR²", "线性稳定性", "神经ΔMSE",
+                                    "PCMCI强度", "滞后下限", "滞后上限", "重要性"]
                     st.dataframe(show, use_container_width=True, hide_index=True, height=360)
                 else:
                     st.info("没有候选边，请检查阈值或角色设置。")
@@ -1413,7 +1440,9 @@ elif step == 4:
             "边类型": show["edge_type"].astype(str),
             "关系": show["relationship"].fillna("").astype(str),
             "线性ΔR²": pd.to_numeric(show["linear_score"], errors="coerce"),
+            "线性稳定性": pd.to_numeric(show["linear_stability"], errors="coerce"),
             "神经ΔMSE": pd.to_numeric(show["neural_score"], errors="coerce"),
+            "PCMCI强度": pd.to_numeric(show.get("pcmci_score", pd.Series(index=show.index, dtype=float)), errors="coerce"),
             "滞后下限": pd.to_numeric(show["lag_low"], errors="coerce"),
             "滞后上限": pd.to_numeric(show["lag_high"], errors="coerce"),
             "重要性": pd.to_numeric(show["importance"], errors="coerce"),
@@ -1472,7 +1501,9 @@ elif step == 4:
                 num_rows="fixed",
                 column_config={
                     "线性ΔR²": st.column_config.NumberColumn("线性ΔR²", format="%.4f", disabled=True),
+                    "线性稳定性": st.column_config.NumberColumn("线性稳定性", format="%.2f", disabled=True),
                     "神经ΔMSE": st.column_config.NumberColumn("神经ΔMSE", format="%.4f", disabled=True),
+                    "PCMCI强度": st.column_config.NumberColumn("PCMCI强度", format="%.4f", disabled=True),
                     "滞后下限": st.column_config.NumberColumn("滞后下限(min)", min_value=0, step=1),
                     "滞后上限": st.column_config.NumberColumn("滞后上限(min)", min_value=0, step=1),
                     "重要性": st.column_config.NumberColumn("重要性", format="%.4f", disabled=True),

@@ -81,7 +81,9 @@ CANDIDATE_COLS = [
     "edge_id", "src", "dst", "edge_type", "relationship",
     "method_sources", "linear_score", "linear_stability", "linear_lag",
     "neural_score", "neural_stability", "neural_lag",
-    "v2_score", "v2_lag", "lag_low", "lag_high",
+    "v2_score", "v2_lag",
+    "pcmci_score", "pcmci_stability", "pcmci_lag",
+    "lag_low", "lag_high",
     "importance", "importance_source", "process_status",
     "review_status", "reviewer", "review_time", "comment",
 ]
@@ -916,13 +918,32 @@ def v2_process_graph(
 # ---------------------------------------------------------------------------
 
 def _evidence_lookup(ev: pd.DataFrame | None) -> dict[tuple[str, str], dict[str, Any]]:
+    """同一 (src,dst) 多行证据（如 PCMCI 的多个滞后阶）保留最强的一行。
+    分数相同则保留更小滞后（更保守）。"""
     if ev is None or len(ev) == 0:
         return {}
-    out = {}
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for _, r in ev.iterrows():
         key = (r["src"], r["dst"])
-        # keep strongest per method already separated by caller
-        out[key] = r.to_dict()
+        cand = r.to_dict()
+        prev = out.get(key)
+        if prev is None:
+            out[key] = cand
+            continue
+        s_new = cand.get("score", float("-inf"))
+        s_old = prev.get("score", float("-inf"))
+        l_new = cand.get("lag_point", float("inf"))
+        l_old = prev.get("lag_point", float("inf"))
+        try:
+            s_new = float(s_new) if pd.notna(s_new) else float("-inf")
+            s_old = float(s_old) if pd.notna(s_old) else float("-inf")
+        except Exception:
+            pass
+        better = (s_new > s_old) or (
+            s_new == s_old and pd.notna(l_new) and pd.notna(l_old) and float(l_new) < float(l_old)
+        )
+        if better:
+            out[key] = cand
     return out
 
 
@@ -939,6 +960,7 @@ def build_candidate_edges(
     lin = _evidence_lookup(evidence[evidence["method"] == "linear"] if len(evidence) else None)
     neu = _evidence_lookup(evidence[evidence["method"] == "neural"] if len(evidence) else None)
     v2 = _evidence_lookup(evidence[evidence["method"] == "v2"] if len(evidence) else None)
+    pc = _evidence_lookup(evidence[evidence["method"] == "pcmci"] if len(evidence) else None)
     forbidden = set(map(tuple, forbidden_edges or []))
     keys: set[tuple[str, str]] = set()
     for k, v in lin.items():
@@ -948,6 +970,7 @@ def build_candidate_edges(
         if v.get("score", 0) >= 0.003 or v.get("stability", 0) >= 0.5:
             keys.add(k)
     keys |= set(v2.keys())
+    keys |= set(pc.keys())
     for e in prior_edges or []:
         keys.add((e.get("src", ""), e.get("dst", "")))
     keys = {k for k in keys if k[0] in prep.columns and k[1] in prep.columns and k[0] != k[1]}
@@ -976,13 +999,20 @@ def build_candidate_edges(
             relationship = "控制边"
         else:
             relationship = "候选"
-        scores = [x for x in [le.get("score"), ne.get("score"), ve.get("score")] if pd.notna(x)]
+        pe = pc.get((src, dst), {})
+        scores = [x for x in [le.get("score"), ne.get("score"), ve.get("score"), pe.get("score")]
+                  if pd.notna(x)]
         importance = max(scores) if scores else np.nan
-        methods = [m for m, e in [("linear", le), ("neural", ne), ("v2", ve)] if e]
+        methods = [m for m, e in [("linear", le), ("neural", ne), ("v2", ve), ("pcmci", pe)] if e]
+        # 滞后优先级：工艺先验(v2) > 线性(分辨率最高) > PCMCI
         lag_low = ve.get("lag_low") if pd.notna(ve.get("lag_low", np.nan)) else le.get("lag_low", np.nan)
         lag_high = ve.get("lag_high") if pd.notna(ve.get("lag_high", np.nan)) else le.get("lag_high", np.nan)
         if pd.isna(lag_low) and pd.notna(ve.get("v2_lag", np.nan)):
             lag_low = ve.get("v2_lag")
+        if pd.isna(lag_low) and pd.notna(pe.get("lag_low", np.nan)):
+            lag_low = pe.get("lag_low")
+        if pd.isna(lag_high) and pd.notna(pe.get("lag_high", np.nan)):
+            lag_high = pe.get("lag_high")
         if pd.isna(lag_high) and pd.notna(lag_low):
             lag_high = lag_low
         # target-centric candidate graph: target edges + explicit process-prior paths
@@ -1011,9 +1041,12 @@ def build_candidate_edges(
             "neural_lag": ne.get("lag_point", np.nan),
             "v2_score": ve.get("score", np.nan),
             "v2_lag": ve.get("v2_lag", np.nan),
+            "pcmci_score": pe.get("score", np.nan),
+            "pcmci_stability": pe.get("stability", np.nan),
+            "pcmci_lag": pe.get("lag_point", np.nan),
             "lag_low": lag_low, "lag_high": lag_high,
             "importance": importance,
-            "importance_source": "max(linear, neural, v2)" if scores else "",
+            "importance_source": "max(linear, neural, v2, pcmci)" if scores else "",
             "process_status": ve.get("process_status", "数据候选"),
             "review_status": review_status,
             "reviewer": "", "review_time": "", "comment": "",
@@ -1161,7 +1194,8 @@ def export_graph(
             "lag_path": {},
             "importance": {"linear_delta_r2": r.get("linear_score"),
                            "neural_delta_mse": r.get("neural_score"),
-                           "v2_score": r.get("v2_score")},
+                           "v2_score": r.get("v2_score"),
+                           "pcmci_strength": r.get("pcmci_score")},
             "evidence_refs": [], "process_refs": [r.get("process_status", "")],
             "reviewer": r.get("reviewer", ""), "comment": r.get("comment", ""),
         })
@@ -1386,7 +1420,8 @@ def _edge_lag(r: pd.Series) -> str:
 
 
 def _edge_imp(r: pd.Series) -> str:
-    for k, label in (("linear_score", "ΔR²"), ("neural_score", "ΔMSE"), ("v2_score", "v2")):
+    for k, label in (("linear_score", "ΔR²"), ("neural_score", "ΔMSE"),
+                     ("v2_score", "v2"), ("pcmci_score", "PCMCI")):
         v = r.get(k)
         if pd.notna(v):
             return f"{label}={float(v):.3f}"
@@ -1398,6 +1433,8 @@ def _edge_label(r: pd.Series) -> str:
     imp = _edge_imp(r)
     if imp:
         parts.append(imp)
+    if bool(r.get("boundary_flag")):
+        parts.append("⚠边界")
     if r.get("edge_type") == "downstream":
         parts.append("下游")
     elif r.get("edge_type") == "control":
@@ -1791,6 +1828,8 @@ def draw_graph(
                     status = str(r.get("review_status", "")).strip()
                     if status in {"待评审", "已确认", "观察", "专家覆盖"}:
                         line2.append(status)
+                    if bool(r.get("boundary_flag")):
+                        line2.append("⚠边界")
                 if compact:
                     if line1:
                         detail.append(" · ".join(line1))
