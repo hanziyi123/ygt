@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""因果图流程化操作台：通用两法建图（线性 / 神经证据）+ 工艺评审 + 校验 + 模型导出。
+"""因果图流程化操作台：多法证据建图（线性 Granger / 神经 Granger / PCMCI）+ 工艺评审 + 校验 + 模型导出。
 
-后台算法在 engine.py；本文件只负责交互和状态管理。
+后台算法在 engine.py；图形渲染在 graph_viz.py；本文件只负责交互和状态管理。
 """
 from __future__ import annotations
 
 import hashlib
+import html as _html
 import io
 import json
 import os
@@ -19,8 +20,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import engine
+import graph_viz
 
 ROOT = Path(__file__).resolve().parent
 DATA_STORE = Path(os.environ.get("CAUSALFLOW_DATA_STORE", r"D:\加氢裂化\数据储存"))
@@ -310,16 +313,28 @@ st.set_page_config(page_title="因果图流程化操作台", page_icon="🧭", l
 st.markdown(
     """
     <style>
-    .block-container {padding-top: 1.4rem; padding-bottom: 2rem;}
-    div[data-testid="stMetricValue"] {font-size: 1.35rem;}
+    .block-container {padding-top: 1.15rem; padding-bottom: 2rem;}
+    div[data-testid="stMetricValue"] {font-size: 1.32rem;}
     .small-note {color: #6b7280; font-size: 0.86rem; line-height: 1.55;}
     .upload-help {min-height: 3.6rem; color: #6b7280; font-size: 0.86rem; line-height: 1.55;}
+    .status-strip {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
+        padding: 8px 12px; margin: 4px 0 14px 0;
+        background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px;
+        font-size: 0.84rem; color: #334155;
+    }
+    .status-pill {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 2px 9px; border-radius: 999px; background: #ffffff;
+        border: 1px solid #e2e8f0; color: #1e293b; font-weight: 500;
+    }
+    .status-pill .lbl {color: #64748b; font-weight: 400;}
+    .status-pill.ok {background: #ecfdf5; border-color: #a7f3d0; color: #065f46;}
+    .status-pill.warn {background: #fffbeb; border-color: #fde68a; color: #92400e;}
     </style>
     """,
     unsafe_allow_html=True,
 )
-st.title("因果图流程化操作台")
-st.caption("数据 → 工艺先验（可选）→ 两法证据 → 工艺评审 → 校验锁定 → 模型导出")
 
 
 # ---------------------------------------------------------------------------
@@ -765,34 +780,120 @@ def current_numeric_columns() -> list[str]:
     return out
 
 
+EDGE_TYPE_CN = {"process": "工艺边", "downstream": "下游边", "control": "控制边"}
+METHOD_CN = {"linear": "线性", "neural": "神经", "pcmci": "PCMCI", "prior": "先验"}
+
+
+def _cn_methods(val) -> str:
+    if pd.isna(val) or not str(val).strip():
+        return "-"
+    parts = [p.strip() for p in str(val).replace("+", ",").replace("/", ",").split(",") if p.strip()]
+    return "、".join(METHOD_CN.get(p.lower(), p) for p in parts) or "-"
+
+
+def _fmt_lag_range(lo, hi) -> str:
+    has_lo, has_hi = pd.notna(lo), pd.notna(hi)
+    if has_lo and has_hi:
+        lo_f, hi_f = float(lo), float(hi)
+        if round(lo_f, 1) == round(hi_f, 1):
+            return f"{lo_f:.0f} min"
+        return f"{lo_f:.0f}–{hi_f:.0f} min"
+    if has_lo:
+        return f"{float(lo):.0f} min"
+    if has_hi:
+        return f"{float(hi):.0f} min"
+    return "-"
+
+
+def _step_done(i: int) -> bool:
+    cand = st.session_state.get("candidate")
+    if i == 1:
+        return st.session_state.get("raw_df") is not None and st.session_state.get("time_col") is not None
+    if i == 2:
+        return bool(st.session_state.get("roles"))
+    if i == 3:
+        return st.session_state.get("evidence") is not None
+    if i == 4:
+        return cand is not None and len(cand) > 0 and bool((cand["review_status"] != "待评审").any())
+    if i == 5:
+        return bool(st.session_state.get("locked"))
+    if i == 6:
+        return bool(st.session_state.get("locked") and st.session_state.get("run_dir"))
+    if i == 7:
+        return bool(st.session_state.get("workflow_done"))
+    return False
+
+
+def render_top_status_bar() -> None:
+    proj = _html.escape(str(st.session_state.get("project_name") or "未命名项目"))
+    df = st.session_state.get("raw_df")
+    data_txt = f"已加载 ({len(df):,} 行)" if df is not None else "未加载"
+    data_cls = "ok" if df is not None else "warn"
+    target = _html.escape(str(st.session_state.get("target") or "未选择"))
+    cand = st.session_state.get("candidate")
+    n_cand = len(cand) if cand is not None else 0
+    locked = bool(st.session_state.get("locked"))
+    lock_txt = "已锁定" if locked else "未锁定"
+    lock_cls = "ok" if locked else ""
+
+    st.markdown(
+        f"""
+        <div class="status-strip">
+          <span class="status-pill"><span class="lbl">项目</span>{proj}</span>
+          <span class="status-pill {data_cls}"><span class="lbl">数据</span>{data_txt}</span>
+          <span class="status-pill"><span class="lbl">目标</span>{target}</span>
+          <span class="status-pill"><span class="lbl">候选边</span>{n_cand} 条</span>
+          <span class="status-pill {lock_cls}"><span class="lbl">图版本</span>{lock_txt}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 # ---------------------------------------------------------------------------
-# sidebar
+# sidebar & header
 # ---------------------------------------------------------------------------
 
 init_state()
 restored = load_state()
 
+st.title("因果图流程化操作台")
+st.caption("① 数据准备 → ② 工艺先验（可选）→ ③ 多法证据 → ④ 工艺评审 → ⑤ 校验锁定 → ⑥ 模型导出 → ⑦ 训练反馈")
+render_top_status_bar()
+
 with st.sidebar:
     st.markdown("### 流程导航")
-    st.caption("按步骤推进，点击可跳转")
+    st.caption("按步骤推进，点击可跳转（✓ 已完成 · ● 当前）")
     for i, name in enumerate(STEPS, 1):
-        st.button(name, use_container_width=True, on_click=go, args=(i,),
-                  type="primary" if st.session_state.step == i else "secondary")
-    st.divider()
-    st.markdown("### 当前状态")
-    st.write(f"项目：{st.session_state.project_name}")
-    st.write(f"步骤：{STEPS[st.session_state.step - 1]}")
-    st.write(f"数据：{'已加载' if st.session_state.raw_df is not None else '未加载'}")
-    st.write(f"目标：{st.session_state.target or '未选择'}")
-    st.write(f"候选边：{0 if st.session_state.candidate is None else len(st.session_state.candidate)}")
-    st.write(f"图：{'已锁定' if st.session_state.locked else '未锁定'}")
+        is_cur = st.session_state.step == i
+        prefix = "● " if is_cur else ("✓ " if _step_done(i) else "○ ")
+        st.button(
+            prefix + name,
+            use_container_width=True,
+            on_click=go,
+            args=(i,),
+            type="primary" if is_cur else "secondary",
+            key=f"nav_step_{i}",
+        )
     st.divider()
     if restored:
         st.caption("已恢复上次进度")
     if st.button("加载 LIC1019B 示例", use_container_width=True):
         load_example()
-    if st.button("新建项目（清空当前进度）", use_container_width=True):
-        new_project()
+    if not st.session_state.get("_confirm_new_proj"):
+        if st.button("新建项目（清空进度）", use_container_width=True):
+            st.session_state["_confirm_new_proj"] = True
+            st.rerun()
+    else:
+        st.warning("将清空当前数据、角色与评审进度，确定吗？")
+        c_ok, c_cancel = st.columns(2)
+        with c_ok:
+            if st.button("确认清空", type="primary", use_container_width=True):
+                new_project()
+        with c_cancel:
+            if st.button("取消", use_container_width=True):
+                st.session_state["_confirm_new_proj"] = False
+                st.rerun()
 
 step = st.session_state.step
 
@@ -1105,48 +1206,104 @@ elif step == 3:
     elif not st.session_state.roles:
         st.warning("请先在第②步保存工艺先验。")
     else:
-        c1, c2, c3, c4 = st.columns(4)
+        methods_sel = st.pills(
+            "证据流（可多选，取并集进候选表）",
+            ["线性 Granger", "神经 Granger", "PCMCI"],
+            selection_mode="multi",
+            default=["线性 Granger"],
+            key="step3_methods_pills",
+            help="勾几个跑几个；候选表取并集。PCMCI 首次运行较慢（条件独立检验 + 折稳定性）。",
+        ) or []
+        if not methods_sel:
+            st.warning("请至少选择一种证据流。")
+
+        c1, c2, c3, c4 = st.columns([1, 1.15, 1, 1])
         with c1:
-            methods_sel = st.multiselect(
-                "证据流（可多选）",
-                ["线性 Granger", "神经 Granger", "PCMCI"],
-                default=["线性 Granger"],
-                help="勾几个跑几个；候选表取并集。PCMCI 首次运行较慢（条件独立检验+折稳定性）。",
+            freq_min = st.selectbox(
+                "重采样步长",
+                [1, 5, 10],
+                index=1,
+                format_func=lambda x: f"{x} min",
+                help="将原始高频时序按固定步长重采样对齐；步长越大速度越快，但会损失短滞后细节。",
             )
-            if not methods_sel:
-                st.warning("至少选择一种证据流。")
         with c2:
-            freq_min = st.selectbox("重采样", [1, 5, 10], index=1,
-                                    format_func=lambda x: f"{x} min")
-        with c3:
             # 上限按"窗口分钟数"约束（默认 180 min），随重采样自适应换算为点数，
             # 避免 1 min 采样时 36 点的死上限把 60 min 窗口拦在门外。
             LAG_WINDOW_MAX_MIN = 180
             lag_points_cap = max(4, LAG_WINDOW_MAX_MIN // int(freq_min))
-            max_lag = st.number_input("最大滞后（点数）", min_value=2, max_value=lag_points_cap, value=12, step=1,
-                                      help=f"真实滞后 = 点数 × {freq_min} min；"
-                                           f"当前窗口上限 {lag_points_cap * freq_min} min；"
-                                           f"引擎会自动截断至 样本量/20，防止过拟合。")
-            st.caption(f"窗口：{max_lag * freq_min} min（{max_lag} 点 × {freq_min} min）")
-        with c4:
-            highpass = st.selectbox("高通去漂移", [0, 5, 10, 20], index=2,
-                                    format_func=lambda x: "关闭" if x == 0 else f"{x} h")
-
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            folds = st.selectbox("交叉验证折数", [2, 3, 5], index=1)
-        with c2:
-            seeds = st.selectbox("神经 seed 数", [1, 2, 3], index=1)
+            max_lag = st.number_input(
+                "最大滞后（点数）",
+                min_value=2,
+                max_value=lag_points_cap,
+                value=12,
+                step=1,
+                help=f"真实滞后 = 点数 × {freq_min} min；当前窗口上限 {lag_points_cap * freq_min} min；"
+                     f"引擎会自动截断至 样本量/20，防止过拟合。",
+            )
         with c3:
-            quick = st.checkbox("神经快速模式（少 epoch）", value=True)
+            highpass = st.selectbox(
+                "高通去漂移",
+                [0, 5, 10, 20],
+                index=2,
+                format_func=lambda x: "关闭" if x == 0 else f"{x} h",
+                help="滤除周期长于该小时数的慢趋势漂移（如昼夜/班次缓变），减少虚假相关；选“关闭”则保留原始趋势。",
+            )
+        with c4:
+            folds = st.selectbox(
+                "交叉验证折数",
+                [2, 3, 5],
+                index=1,
+                help="按时间切分多折评估稳定性（如 3 折有 2 折显著则稳定性=0.67）；折数越多耗时越长。",
+            )
 
-        st.caption(f"滞后窗口：{max_lag * freq_min} min；数据：{len(st.session_state.raw_df):,} 行。")
+        st.caption(
+            f"滞后窗口：**{max_lag * freq_min} min**（{max_lag} 点 × {freq_min} min） · "
+            f"原始数据：**{len(st.session_state.raw_df):,} 行**"
+        )
         _use_linear = "线性 Granger" in methods_sel
         _use_neural = "神经 Granger" in methods_sel
         _use_pcmci = "PCMCI" in methods_sel
 
+        # 方法专属参数：仅勾选对应方法时展示，默认保持与历史缓存一致
+        seeds = 2
+        quick = True
+        if _use_neural or _use_pcmci:
+            with st.container(border=True):
+                st.caption("已选方法专属参数")
+                if _use_neural:
+                    nc1, nc2 = st.columns([1, 1.5], vertical_alignment="center")
+                    with nc1:
+                        seeds = st.selectbox(
+                            "神经 seed 数",
+                            [1, 2, 3],
+                            index=1,
+                            help="每个交叉验证折内重复训练的随机种子数，越大越稳但耗时线性增加。",
+                        )
+                    with nc2:
+                        quick = st.checkbox(
+                            "神经快速模式（少 epoch）",
+                            value=True,
+                            help="开启后减少每折训练 epoch 数（80 vs 140），适合快速探索。",
+                        )
+                if _use_pcmci:
+                    st.caption(
+                        "PCMCI 配置：ParCorr 线性偏相关检验 · α_PC = 0.05 · α_MCI = 0.01 · "
+                        "条件集上限 2/1 · 最多 6,000 点子样本。"
+                    )
+
         # ---- 运行历史（内容寻址缓存，恢复不重算）----
         _hist = list_run_history()
+        run_btn_col, hist_hint_col = st.columns([2, 1], vertical_alignment="center")
+        with run_btn_col:
+            run_clicked = st.button(
+                "运行分析",
+                type="primary",
+                use_container_width=True,
+                disabled=not methods_sel,
+            )
+        with hist_hint_col:
+            st.caption(f"已缓存 **{len(_hist)}** 次运行，参数一致时秒开。")
+
         if _hist:
             with st.expander(f"运行历史（已缓存 {len(_hist)} 次，恢复不重算）", expanded=False):
                 _labels = [h["label"] for h in _hist]
@@ -1178,7 +1335,7 @@ elif step == 3:
                         save_state()
                         st.rerun()
 
-        if st.button("运行分析", type="primary", use_container_width=True):
+        if run_clicked:
             # 只失效校验/锁定，不清证据——缓存负责复用
             for _k, _v in {"validation": None, "validation_done": False,
                            "locked": False, "run_dir": None,
@@ -1313,13 +1470,14 @@ elif step == 3:
             cand = st.session_state.candidate
             st.divider()
             m1, m2, m3, m4 = st.columns(4)
-            m1.metric("证据条数", len(ev))
-            m2.metric("候选边", len(cand))
-            m3.metric("目标", st.session_state.target)
-            m4.metric("耗时", f"{st.session_state.run_meta.get('elapsed_sec', 0)} s")
+            m1.metric("原始证据条数", len(ev))
+            m2.metric("候选边（合并去重后）", len(cand))
+            m3.metric("目标变量", st.session_state.target)
+            _elapsed = (st.session_state.run_meta or {}).get("elapsed_sec", 0)
+            m4.metric("记录计算耗时", f"{_elapsed} s")
             _hit_ts = st.session_state.get("cache_hit")
             if _hit_ts:
-                st.caption(f"♻ 命中运行缓存（{_hit_ts} 计算，指纹一致未重算）；换参数或改角色后才会重算。")
+                st.caption(f"♻ 命中运行缓存（{_hit_ts} 计算，本次秒开恢复）；换参数或改角色后才会重算。")
 
             _conf = sorted(set(st.session_state.get("role_conflicts") or []))
             _audit = role_direction_audit(st.session_state.evidence,
@@ -1339,36 +1497,106 @@ elif step == 3:
                         st.caption("若是自动建议角色造成的误判，回②步改角色后重跑；"
                                    "无工艺文件时以你的角色表为准。")
 
-            st.markdown("##### 候选因果图")
-            png = engine.draw_graph(cand, st.session_state.target, ROOT / "outputs" / "candidate_graph.png",
-                                    roles=st.session_state.roles,
-                                    title=f"{st.session_state.project_name} · "
-                                          f"{st.session_state.run_meta.get('method', '')}")
-            if png and png.exists():
-                st.image(str(png), use_container_width=True)
-                st.caption(f"当前图 =「{st.session_state.run_meta.get('method', '')}」的候选边；"
-                           "再点“运行分析”可增减证据流，命中缓存时秒开、不重算。")
+            g_head, g_mode = st.columns([2.6, 1.4], vertical_alignment="center")
+            with g_head:
+                st.markdown("##### 候选因果图")
+            with g_mode:
+                view_mode = st.segmented_control(
+                    "图形模式",
+                    ["交互图", "静态高清图"],
+                    default="交互图",
+                    selection_mode="single",
+                    label_visibility="collapsed",
+                    key="step3_graph_view",
+                ) or "交互图"
+
+            _gtitle = f"{st.session_state.project_name} · {(st.session_state.run_meta or {}).get('method', '')}"
+            if len(cand) == 0:
+                st.info("暂无候选边可绘制。")
+            elif view_mode == "交互图":
+                _html_graph = graph_viz.render_interactive_graph_html(
+                    cand,
+                    st.session_state.target,
+                    roles=st.session_state.roles,
+                    title=_gtitle,
+                )
+                components.html(_html_graph, height=630, scrolling=False)
             else:
-                detail = getattr(engine, "LAST_DRAW_ERROR", "") or "matplotlib/networkx 未安装"
-                st.warning(f"图预览失败：{detail}")
+                png = graph_viz.draw_graph_clean(
+                    cand,
+                    st.session_state.target,
+                    ROOT / "outputs" / "candidate_graph.png",
+                    roles=st.session_state.roles,
+                    title=_gtitle,
+                )
+                if png and png.exists():
+                    st.image(str(png), use_container_width=True)
+                else:
+                    detail = getattr(engine, "LAST_DRAW_ERROR", "") or "matplotlib/networkx 未安装"
+                    st.warning(f"图预览失败：{detail}")
+
+            st.caption(
+                f"当前视图 =「{(st.session_state.run_meta or {}).get('method', '')}」的候选边；"
+                "上方调整证据流后点“运行分析”可切换或合并，命中缓存时秒开不重算。"
+            )
 
             tabs = st.tabs(["候选边", "证据明细", "数据质量", "工艺拓扑"])
             with tabs[0]:
                 if len(cand):
-                    show = cand[["edge_id", "src", "dst", "edge_type", "method_sources",
-                                "linear_score", "linear_stability", "neural_score",
-                                "pcmci_score", "lag_low", "lag_high", "importance"]].copy()
-                    show.columns = ["边编号", "源变量", "目标变量", "边类型", "证据来源",
-                                    "线性ΔR²", "线性稳定性", "神经ΔMSE",
-                                    "PCMCI强度", "滞后下限", "滞后上限", "重要性"]
-                    st.dataframe(show, use_container_width=True, hide_index=True, height=360)
+                    show = pd.DataFrame({
+                        "边编号": cand["edge_id"].astype(str),
+                        "源变量": cand["src"].astype(str),
+                        "目标变量": cand["dst"].astype(str),
+                        "边类型": cand["edge_type"].map(lambda x: EDGE_TYPE_CN.get(str(x), str(x))),
+                        "证据来源": cand["method_sources"].map(_cn_methods),
+                        "滞后区间": [
+                            _fmt_lag_range(lo, hi)
+                            for lo, hi in zip(cand["lag_low"], cand["lag_high"])
+                        ],
+                    })
+                    col_cfg: dict[str, Any] = {}
+                    for raw_col, cn_col in [
+                        ("linear_score", "线性ΔR²"),
+                        ("linear_stability", "线性稳定性"),
+                        ("neural_score", "神经ΔMSE"),
+                        ("pcmci_score", "PCMCI强度"),
+                    ]:
+                        if raw_col in cand.columns and cand[raw_col].notna().any():
+                            show[cn_col] = pd.to_numeric(cand[raw_col], errors="coerce")
+                            col_cfg[cn_col] = st.column_config.NumberColumn(cn_col, format="%.4f")
+                    if "importance" in cand.columns and cand["importance"].notna().any():
+                        show["综合重要性"] = pd.to_numeric(cand["importance"], errors="coerce")
+                        col_cfg["综合重要性"] = st.column_config.NumberColumn("综合重要性", format="%.4f")
+                    st.dataframe(show, use_container_width=True, hide_index=True, height=340, column_config=col_cfg)
                 else:
                     st.info("没有候选边，请检查阈值或角色设置。")
             with tabs[1]:
                 if len(ev):
-                    show = ev[["method", "src", "dst", "score", "stability", "lag_point", "lag_low", "lag_high", "p_value"]].copy()
-                    show.columns = ["方法", "源变量", "目标变量", "分数", "稳定性", "最佳滞后", "滞后下限", "滞后上限", "p值"]
-                    st.dataframe(show, use_container_width=True, hide_index=True, height=360)
+                    ev_show = pd.DataFrame({
+                        "方法": ev["method"].map(lambda x: METHOD_CN.get(str(x).lower(), str(x))),
+                        "源变量": ev["src"].astype(str),
+                        "目标变量": ev["dst"].astype(str),
+                        "强度分数": pd.to_numeric(ev["score"], errors="coerce"),
+                        "稳定性": pd.to_numeric(ev["stability"], errors="coerce"),
+                        "最佳滞后(min)": pd.to_numeric(ev["lag_point"], errors="coerce"),
+                        "滞后区间": [
+                            _fmt_lag_range(lo, hi)
+                            for lo, hi in zip(ev["lag_low"], ev["lag_high"])
+                        ],
+                        "p值": pd.to_numeric(ev["p_value"], errors="coerce"),
+                    })
+                    st.dataframe(
+                        ev_show,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=340,
+                        column_config={
+                            "强度分数": st.column_config.NumberColumn("强度分数", format="%.4f"),
+                            "稳定性": st.column_config.NumberColumn("稳定性", format="%.3f"),
+                            "最佳滞后(min)": st.column_config.NumberColumn("最佳滞后(min)", format="%.0f"),
+                            "p值": st.column_config.NumberColumn("p值", format="%.4f"),
+                        },
+                    )
             with tabs[2]:
                 st.json(st.session_state.quality or {})
             with tabs[3]:
@@ -1390,9 +1618,11 @@ elif step == 3:
                     tdf["review_status"] = "观察"
                     for col in ("lag_low", "lag_high", "importance", "linear_score", "neural_score"):
                         tdf[col] = np.nan
-                    tp = engine.draw_graph(tdf, tgt, ROOT / "outputs" / "process_topology.png",
-                                           roles=st.session_state.roles,
-                                           title="工艺拓扑（角色表，无强度）")
+                    tp = graph_viz.draw_graph_clean(
+                        tdf, tgt, ROOT / "outputs" / "process_topology.png",
+                        roles=st.session_state.roles,
+                        title="工艺拓扑（角色表，无强度）",
+                    )
                     if tp and tp.exists():
                         st.image(str(tp), use_container_width=True)
                     else:
@@ -1400,8 +1630,7 @@ elif step == 3:
                 else:
                     st.info("角色表为空，无法生成工艺拓扑。")
 
-            if len(cand) and st.button("进入工艺评审", type="primary"):
-                go(4)# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
 # step 4: review
 # ---------------------------------------------------------------------------
 
@@ -1899,9 +2128,15 @@ elif step == 7:
 
 
 st.divider()
-left, middle, right = st.columns([1, 1, 4])
+left, middle, right = st.columns([1.5, 1.6, 2.9], vertical_alignment="center")
 with left:
-    st.button("上一步", on_click=lambda: go(max(1, st.session_state.step - 1)), use_container_width=True)
+    prev_label = f"上一步：{STEPS[step - 2]}" if step > 1 else "上一步"
+    st.button(
+        prev_label,
+        on_click=lambda: go(max(1, st.session_state.step - 1)),
+        use_container_width=True,
+        disabled=step <= 1,
+    )
 with middle:
     if step == 7:
         if st.session_state.get("workflow_done"):
@@ -1909,7 +2144,13 @@ with middle:
         else:
             st.button("完成", on_click=complete_workflow, use_container_width=True, type="primary")
     else:
-        st.button("下一步", on_click=lambda: go(min(7, st.session_state.step + 1)), use_container_width=True, type="primary")
+        next_label = f"下一步：{STEPS[step]}"
+        st.button(
+            next_label,
+            on_click=lambda: go(min(7, st.session_state.step + 1)),
+            use_container_width=True,
+            type="primary",
+        )
 with right:
     st.caption(f"当前步骤：{STEPS[st.session_state.step - 1]}")
 
