@@ -333,6 +333,10 @@ class Network {
         <text x="24" y="57" font-size="13" fill="#567083" xml:space="preserve">${esc(subtitle)}</text>
         <g transform="translate(0,62)">${this.scene(true)}</g>${legend}</svg>`;
     }
+    return this.saveSvg(type,str,w,totalH);
+  }
+
+  async saveSvg(type,str,w,totalH) {
     const uid=this.data.id;
     let blob=new Blob([str],{type:"image/svg+xml;charset=utf-8"});
     const url=URL.createObjectURL(blob);

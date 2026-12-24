@@ -49,6 +49,8 @@ function caption(cfg,full,tag) {
 }
 
 return class Radial {
+  static timing(cfg) { return timing(cfg); }
+  static caption(cfg,full,tag) { return caption(cfg,full,tag); }
   constructor(graph,focus,old) {
     this.graph=graph;
     this.focus=focus;

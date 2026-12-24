@@ -10,6 +10,7 @@
   <script src="/web/radial.js" defer></script>
   <script src="/web/network.js" defer></script>
   <script src="/web/process.js" defer></script>
+  <script src="/web/intermediate.js" defer></script>
   <script src="/web/app.js" defer></script>
 </head>
 <body>
@@ -66,11 +67,15 @@
             <span id="prepStatus" aria-live="polite">正在预处理…</span>
             <button id="prepDetails" type="button" class="link" hidden>查看明细</button>
           </div>
-          <div class="between"><label for="variables">候选影响变量 <span id="count"></span></label>
+          <div class="between"><label for="query">候选影响变量 <span id="count"></span></label>
             <button type="button" id="toggleAll" class="link"></button>
           </div>
-          <div id="filters" hidden>
-            <input id="query" type="search" placeholder="搜索候选位号，多个用空格分隔" aria-label="搜索候选影响变量">
+          <div id="filters">
+            <div class="candidate-search">
+              <i data-icon="search"></i>
+              <input id="query" type="search" placeholder="输入文字或数字，多个用空格分隔" aria-label="搜索候选影响变量" aria-controls="variables" autocomplete="off">
+            </div>
+            <span id="matchCount" class="small" aria-live="polite" hidden></span>
             <div class="between small">
               <button type="button" class="link" id="onlySelected">只看已选</button>
               <button type="button" class="link" id="togglePage" hidden>全选本页</button>
@@ -102,6 +107,22 @@
           </div>
           <div class="between"><label for="until">建图截止时间</label><button type="button" class="plain" id="entire">用至末行</button></div>
           <input id="until" type="datetime-local" step="1">
+          <section id="midSettings">
+            <div class="between">
+              <label for="intermediate"><input type="checkbox" id="intermediate">中间滞后</label>
+              <span class="small">可选</span>
+            </div>
+            <div id="midRank" hidden>
+              <label for="topN">按重要性取前</label>
+              <div class="input-group stepper">
+                <button type="button" id="lessN" aria-label="减少节点数"><i data-icon="minus"></i></button>
+                <input id="topN" type="number" value="7" min="1" step="1" required disabled aria-label="取前 N 名">
+                <button type="button" id="moreN" aria-label="增加节点数"><i data-icon="plus"></i></button>
+              </div>
+              <span>名</span>
+            </div>
+            <p class="small" id="midHint">默认只生成环绕图。勾选后加算父节点之间的滞后关系。</p>
+          </section>
           <div id="check" class="check" role="status"></div>
           <p id="wideNote" class="small" hidden>候选较多，训练时可能占用大量内存。</p>
         </section>
@@ -145,6 +166,25 @@
         </div>
       </div>
       <section class="metrics" id="metrics"></section>
+      <div id="graphViews" hidden>
+        <div class="view-buttons" role="group" aria-label="切换因果图">
+          <button id="ringView" aria-pressed="true">环绕重要性图</button>
+          <button id="linkView" aria-pressed="false">工艺因果网络图</button>
+        </div>
+        <span id="linkSummary"></span>
+      </div>
+      <section class="card" id="linkPanel" hidden>
+        <div class="graph-head"><h2><i data-icon="network"></i><span id="linkTitle"></span></h2>
+          <div class="spacer"></div>
+          <button class="square" id="linkOut" aria-label="缩小网络图"><i data-icon="minus"></i></button>
+          <button class="square" id="linkIn" aria-label="放大网络图"><i data-icon="plus"></i></button>
+          <button class="square" id="linkFit" aria-label="恢复网络图比例"><i data-icon="fit"></i></button>
+          <button class="square" id="linkFull" aria-label="全屏网络图"><i data-icon="expand"></i></button>
+        </div>
+        <div id="linkCanvas"></div>
+        <div id="linkNotes"></div>
+        <div id="linkEvidence"></div>
+      </section>
       <section class="card" id="network">
         <div class="graph-head">
           <h2><i data-icon="network"></i>时序网络图</h2>
@@ -174,7 +214,7 @@
           <section id="detail"></section>
         </div>
       </section>
-      <section class="card edges">
+      <section class="card edges" id="directEdges">
         <div class="graph-head">
           <h2><i data-icon="table"></i>连边明细 <span id="total"></span></h2>
           <div class="spacer"></div>

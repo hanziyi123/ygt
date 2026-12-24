@@ -432,3 +432,38 @@ dialog::backdrop { background:#10283f55 }
   #ringTools span { display:none }
   #network.radial.large .graph-body { overflow:hidden }
 }
+
+.candidate-search { display:flex; align-items:center; padding:0 9px; gap:6px; border-radius:7px; border:1px solid #a8c9ce; color:var(--teal) }
+.candidate-search:focus-within { border-color:var(--teal); box-shadow:0 0 0 3px #00887916 }
+#filters #query { background:transparent; border:0; box-shadow:none; outline:none; padding:0; font-size:13px }
+#matchCount { color:var(--teal) }
+#variables label.hot { border-color:var(--teal); box-shadow:inset 3px 0 var(--teal) }
+#midSettings { border:1px solid var(--line); padding:11px 12px; border-radius:8px; margin:4px 0 0; background:#fafcfd }
+#midSettings:has(:checked) { background:#f0faf8; border-color:#b0ddd6 }
+#midSettings label { display:flex; gap:7px; align-items:center; font-size:13px; cursor:pointer }
+#midSettings label[for=intermediate] { font-weight:650 }
+#midRank { margin-top:10px; display:flex; align-items:center; gap:8px; font-size:13px }
+#midRank .stepper { flex:1; max-width:145px; height:33px; margin-left:auto }
+#midRank button { padding:6px 9px }
+#midRank input { padding:0; min-width:34px; appearance:textfield }
+#midRank input::-webkit-inner-spin-button { appearance:none }
+#midHint { margin:6px 0 0; line-height:1.6; color:var(--sub) }
+#graphViews,.view-buttons { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+.view-buttons { background:#e1ebf1; border-radius:9px; padding:4px; gap:3px }
+.view-buttons button { color:var(--sub); font-weight:600; border-radius:6px; padding:8px 15px; font-size:13px }
+.view-buttons button[aria-pressed=true] { color:var(--teal); background:#fff; box-shadow:0 1px 4px #17394c21 }
+#linkSummary,#linkNotes { color:var(--sub); font-size:13px }
+#linkCanvas { overflow:auto; max-height:80vh; background:#f4f8fb }
+#linkCanvas svg { display:block; min-width:750px; height:auto; margin:auto }
+#linkCanvas [data-rank] { cursor:pointer }
+#linkCanvas [data-rank]:hover rect { stroke:var(--teal); stroke-width:3 }
+#linkNotes { padding:12px 20px; line-height:1.7; background:#f6f9fb; border-block:1px solid var(--line); overflow-wrap:anywhere }
+#linkEvidence h3, #linkEvidence p { padding:15px 20px; margin:0; overflow-wrap:anywhere }
+#linkPanel.large { position:fixed; inset:12px; z-index:21; box-shadow:0 0 0 40px #0e253dbd; display:flex; flex-direction:column }
+#linkPanel.large #linkCanvas { flex:1; min-height:0; max-height:none }
+#linkPanel.large #linkEvidence { display:none }
+@media(max-width:620px) {
+  .view-buttons button { padding:8px 10px }
+  #linkPanel .graph-head { gap:3px }
+  #linkPanel.large { inset:3px }
+}

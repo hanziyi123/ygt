@@ -39,7 +39,7 @@ function duration(interval) {
 function controls() {
   const badge=document.querySelector("#report .success");
   const archived=current && (current.config.source==="archive" || current.config.name!==source?.name);
-  badge.innerHTML=job ? icon("history")+"上次图谱" :
+  badge.innerHTML=job ? (job===current?.id ? icon("checkcircle")+"环绕图已完成" : icon("history")+"上次图谱") :
     archived ? icon("history")+"历史图谱" : icon("checkcircle")+"建图完成";
   $("start").disabled=!valid||busy;
   $("reset").disabled=$("config").disabled=busy;
@@ -140,6 +140,7 @@ function options() {
   const until=$("until").value;
   return {
     ...materialOptions(),
+    ...($("intermediate").checked ? {intermediate:true, topN:$("topN").valueAsNumber} : {}),
     source:source.key, target, columns:selected(), time:$("time").value, includeNamed,
     interval:$("interval").value+$("unit").value, maxlag:$("maxlag").value,
     until:until.length===16 ? until+":00" : until
@@ -157,8 +158,6 @@ function refreshCandidates() {
   vars=pool.filter(n=>n!==target && !excluded.has(n));
   for (const n of chosen) if (n===target || excluded.has(n)) chosen.delete(n);
   if (!chosen.size) onlySelected=false;
-  $("filters").hidden=vars.length<=10;
-  if ($("filters").hidden) { onlySelected=false;$("query").value=""; }
   $("variables").classList.toggle("long",vars.some(c=>c.length>9));
   $("prepStatus").textContent=profile ? `预处理已排除 ${count(excluded.size)} 列` :
     profileError ? "预处理未完成" : "正在预处理…";
@@ -234,10 +233,14 @@ function variables() {
   onlySelected=false;
   startProfile();
 }
+const compactTag=s=>s.normalize("NFKC").toLowerCase().replace(/[\s._/\\-]/g,"");
+let candidateIndex=-1;
 function filterVars() {
-  const terms=$("query").value.trim().toLowerCase().split(/[\s,，]+/).filter(Boolean);
+  const terms=$("query").value.trim().split(/[\s,，、;；]+/).filter(Boolean).map(compactTag).filter(Boolean);
   matching=vars.filter(n=>(!onlySelected||chosen.has(n)) &&
-    (!terms.length || terms.some(t=>n.toLowerCase().includes(t))));
+    (!terms.length || terms.some(t=>compactTag(n).includes(t))));
+  $("matchCount").hidden=!terms.length;
+  $("matchCount").textContent="匹配 "+count(matching.length)+" 项 · ↑↓ 定位，回车勾选或取消";
   varPage=0;
   renderVars();
 }
@@ -264,6 +267,7 @@ function updateSelection() {
     "<strong>请先在「时间列」下方搜索并选定一个目标变量</strong>")+"<br>"+esc(summary);
 }
 function renderVars() {
+  candidateIndex=-1;
   $("variables").innerHTML=shownVars().map(c=>`<label title="${esc(c)}"><input type="checkbox" value="${esc(c)}" ${chosen.has(c)?"checked":""}><span>${esc(c)}</span></label>`).join("") || '<span class="empty">没有匹配的变量</span>';
   $("variables").scrollTop=0;
   $("varPage").hidden=matching.length<=perPage;
@@ -273,7 +277,28 @@ function renderVars() {
   updateSelection();
 }
 $("query").oninput=filterVars;
-$("query").onkeydown=e=>{ if (e.key==="Enter") e.preventDefault(); };
+$("query").onkeydown=e=>{
+  if (e.isComposing) return;
+  if (e.key==="Escape") {
+    e.preventDefault();$("query").value="";filterVars();return;
+  }
+  if (!["Enter","ArrowUp","ArrowDown"].includes(e.key)) return;
+  e.preventDefault();
+  if (!matching.length) return;
+  if (e.key==="Enter") {
+    const i=candidateIndex<0?0:candidateIndex;
+    $("variables").querySelectorAll("input")[i].click();
+    return;
+  }
+  const delta=e.key==="ArrowDown"?1:-1;
+  const next=Math.min(matching.length-1,Math.max(0,varPage*perPage+candidateIndex+delta));
+  if (Math.floor(next/perPage)!==varPage) { varPage=Math.floor(next/perPage);renderVars(); }
+  candidateIndex=next%perPage;
+  $("variables").querySelector(".hot")?.classList.remove("hot");
+  const label=$("variables").querySelectorAll("label")[candidateIndex];
+  label.classList.add("hot");
+  label.scrollIntoView({block:"nearest"});
+};
 $("varPrev").onclick=()=>{ varPage--;renderVars(); };
 $("varNext").onclick=()=>{ varPage++;renderVars(); };
 $("onlySelected").onclick=()=>{ onlySelected=!onlySelected;$("query").value="";filterVars(); };
@@ -335,6 +360,11 @@ function check(keepReport=false) {
   $("check").classList.remove("error");
   $("wideNote").hidden=!profile || cfg.columns.length<=perPage;
   if (!job && !keepReport) showSource();
+  if (cfg.intermediate && (!Number.isSafeInteger(cfg.topN) || cfg.topN<1)) {
+    $("check").classList.add("error");
+    $("check").textContent="取前 N 名必须填写正整数。";
+    return;
+  }
   if (!readyDocs(cfg)) {
     $("sample").textContent="工艺资料核对完成后将更新预览。";
     $("check").textContent="请先完成工艺资料识别，或移除资料后使用纯数据分析。";
@@ -391,6 +421,7 @@ function check(keepReport=false) {
 }
 function configure(data) {
   resetDocs();
+  setIntermediate(false,7);
   source=data;
   $("fname").textContent=data.name;
   $("shape").textContent=`${count(data.rows)} 行 × ${data.columns.length} 列`;
@@ -456,8 +487,20 @@ function toggleGroup(names) {
 }
 $("toggleAll").onclick=()=>toggleGroup(matching);
 $("togglePage").onclick=()=>toggleGroup(shownVars());
+function setIntermediate(enabled,n) {
+  $("intermediate").checked=enabled;
+  if (n!=null) $("topN").value=n;
+  $("topN").disabled=$("midRank").hidden=!enabled;
+  $("midHint").textContent=enabled ?
+    "仅在入选父节点间加算，耗时增加。通过数不足时取全部，少于 2 个时无中间连边。" :
+    "默认只生成环绕图。勾选后加算父节点之间的滞后关系。";
+}
+$("intermediate").onchange=()=>{setIntermediate($("intermediate").checked);check(true);};
+$("lessN").onclick=()=>{ $("topN").stepDown();check(true); };
+$("moreN").onclick=()=>{ $("topN").stepUp();check(true); };
 $("config").oninput=e=>{
   if (e.target.id==="until") startProfile(450);
+  else if (e.target.id==="topN") check(true);
   else if (["interval","unit","maxlag"].includes(e.target.id)) check();
 };
 $("entire").onclick=()=>{ $("until").value=""; startProfile(); };
@@ -541,6 +584,7 @@ async function load(uid) {
     <div><small>${label}</small><strong>${count(num)}</strong></div></div>`).join("");
   $("search").value="";
   $("status").value=n?"通过":"";
+  linkNetwork.load(current);
   graph.load(current);
   controls();
   table();
@@ -556,6 +600,7 @@ function expand() {
 $("expand").onclick=expand;
 document.onkeydown=e=>{
   if(e.key==="Escape" && $("network").classList.contains("large")) expand();
+  if(e.key==="Escape" && $("linkPanel").classList.contains("large")) linkNetwork.expand();
 };
 function menu(open) {
   $("formats").hidden=!open;
@@ -565,7 +610,7 @@ $("download").onclick=()=>menu($("formats").hidden);
 document.addEventListener("click",e=>{ if(!e.target.closest(".export")) menu(false); });
 for(const type of ["svg","png"]) $(type).onclick=async()=>{
   menu(false);
-  try { await graph.save(type); }
+  try { await (linkNetwork.active ? linkNetwork : graph).save(type); }
   catch(e) { notify("图片导出失败，请重试。"+e.message); }
 };
 $("history").onclick=async()=>{
@@ -574,7 +619,7 @@ $("history").onclick=async()=>{
     show("历史记录",records.map(r=>`
       <button class="record ${current?.id===r.id?"chosen":""}" data-id="${esc(r.id)}">
         <span><strong>${esc(r.name)}</strong>　${r.id==="demo"?"内置示例":esc(r.created)}
-        <small>${r.processReport?"工艺约束":"纯数据"}　${r.target ? "目标 "+esc(r.target)+"　" : "全图　"}${r.columns.length} 个变量　间隔 ${esc(duration(r.interval))}　最大滞后 ${r.maxlag} 步　有效时刻 ${count(r.valid)} 个</small></span>
+        <small>${r.processReport?"工艺约束":"纯数据"}　${r.target ? "目标 "+esc(r.target)+"　" : "全图　"}${r.columns.length} 个变量　间隔 ${esc(duration(r.interval))}　最大滞后 ${r.maxlag} 步${r.intermediate?"　中间滞后 · 前 "+r.topN+" 名":""}　有效时刻 ${count(r.valid)} 个</small></span>
         ${current?.id===r.id?'<span class="pill">当前图谱</span>':icon("next")}</button>`).join("")+
       "<small>点击记录查看已生成的网络图。左侧建图配置保留当前所选数据。</small>");
   } catch(e) { notify(e.message); }
@@ -597,12 +642,12 @@ $("help").onclick=()=>show("使用说明",`
  <p>采样间隔按最常见的时间差推断，请按实际记录确认。最大滞后按采样步计，例如 30 秒采样时 6 步对应 3 分钟。截止时间留空会使用全部数据，请将需要留出的未来数据排除在建图期外。</p>
  <p>缺口保留为空。当前行及之前最大滞后范围内每行的所选变量都完整，才计作一个有效时刻。至少需要 400 个有效时刻。选择更多测量变量会增加计算时间和内存占用。</p>
  <h3>3　生成网络图</h3>
- <p>点击「开始建图」后仅检验各候选变量指向选定目标的连边，可以查看五段训练与检验进度。图中箭头从来源指向目标，实线表示通过检验。蓝色节点只有出边或孤立，青色节点有入边和出边，紫色节点表示目标。在旧版全图中，紫色节点表示只有入边的测点。候选连边为虚线，默认隐藏。</p>
+ <p>默认只生成环绕重要性图。勾选「中间滞后」可设置取前 N 名，默认 7 名。第一阶段照常检验全部入选候选指向目标的关系，完成后立即保存环绕图。第二阶段只对权重前 N 名的父节点逐一建图，有工艺资料时按每个去向重新筛选。节点越多，等待时间越长。</p>
  <p>在旧版全图中点击有入边的节点可聚焦目标，再次点击恢复全图。可以拖动节点和空白画布，使用缩放按钮调整视野。图上可能简写测点名称，悬停或查看连边详情可读全称。密集网络请按目标变量查看。</p>
  <h3>4　阅读连边并出图</h3>
- <p>单目标图的来源变量按入边权重从上到下递减，默认选中权重最大的连边。连边明细按同样的顺序排列，未通过检验的变量排在后面。拖动节点后，点击「恢复初始布局」可恢复排序。</p>
+ <p>环绕图从正上方按重要性顺时针排列，默认选中权重最大的连边。连边明细按同样的顺序排列，未通过检验的变量排在后面。拖动节点后，点击「恢复初始布局」可恢复排序。</p>
  <p>点击箭头或连边明细查看模型检验。线性或联合分支增益为正且校正 p 值不超过 0.05 才能通过。入边权重取通过分支中较高的增益，按同一目标归一化。支持窗口中着色表示该段有改善，滞后定位仅用于诊断。结果不能直接认定物理因果。</p>
- <p>「导出图片」将 PNG 或 SVG 保存到操作台目录的「导出图片」文件夹，保留筛选、布局和标注模式，导出完整画布。历史记录可切换已生成的图谱，左侧配置用于下一次建图。</p>`);
+ <p>「导出图片」将 PNG 或 SVG 保存到操作台目录的「导出图片」文件夹，保留筛选、布局和标注模式，导出完整画布。历史记录可切换已生成的图谱，左侧配置用于下一次建图。启用中间滞后后可切换两种视图，导出当前视图。</p>`);
 
 async function refresh(state) {
   clearTimeout(poll);
@@ -612,13 +657,17 @@ async function refresh(state) {
     $("elapsed").textContent=state.seconds+" 秒";
     $("bar").style.width=state.progress+"%";
     $("stage").textContent=state.stage;
+    if(state.directReady && current?.id!==state.id) await load(state.id);
     poll=setTimeout(pollJob,1200);
   } else {
     job=null;busy=false;
     if (state.state==="finished") {
       await load(state.id);
       notify("建图完成，已保存至历史记录。");
-    } else if (state.state==="cancelled") notify("已停止建图。");
+    } else if (state.state==="cancelled") {
+      if (state.directReady) await load(state.id);
+      notify(state.directReady?"已停止中间滞后计算，环绕图已保留。":"已停止建图。");
+    }
     else if (state.state==="failed") show("建图未完成","<p>"+esc(state.error)+"</p>");
   }
   controls();
@@ -657,6 +706,7 @@ async function init() {
       const span=resume.interval.match(/^([\d.]+)(ms|s|min|h|d)$/);
       if (span) { $("interval").value=span[1]; $("unit").value=span[2]; }
       $("maxlag").value=resume.maxlag;
+      setIntermediate(!!resume.intermediate,resume.topN??7);
       $("until").value=resume.until.replace(" ","T");
       variables();
       chosen.clear();

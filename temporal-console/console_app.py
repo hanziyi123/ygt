@@ -15,6 +15,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 from werkzeug.serving import make_server
 
 from settings import R, Path, json, sys, dump
+from console_links import top_count, save_rules
 from console_data import InvalidMeasurements, read_table, overview, prepare, preprocess, preview
 
 app = Flask(__name__, static_folder="web", static_url_path="/web")
@@ -185,6 +186,7 @@ def review_process():
 
 def checked(*, materialize=True):
     options = request.get_json()
+    limit = top_count(options)
     key = options.get("source")
     data, meta = get_source(key)
     name = meta["name"]
@@ -216,6 +218,8 @@ def checked(*, materialize=True):
     frame, params = prepare(data, dict(options, columns=columns), materialize=materialize, auto=True)
     params.update(name=name, target=target, source="demo" if key == "demo" else "upload")
     params["mode"] = "process" if report else "data"
+    if limit is not None:
+        params.update(intermediate=True, topN=limit)
     if report:
         for col, reason in params.get("excluded", {}).items():
             report["kept"].pop(col, None)
@@ -246,7 +250,12 @@ def status():
                   seconds=int(time.monotonic() - job["start"]), mode=job.get("mode","data"))
     code = proc.poll()
     if code is None:
-        work = Path(job["tmp"].name) / "graph"
+        staging = Path(job["tmp"].name)
+        work = staging / "graph"
+        progress_file = staging / "link-progress.json"
+        link = read_json(progress_file) if progress_file.exists() else None
+        if link:
+            work = staging / link["folder"] / "graph"
         base = sum((work / "base" / f"{i}.npz").exists() for i in range(5))
         joint = sum((work / f"{i}.npz").exists() for i in range(5))
         if base < 5:
@@ -255,7 +264,15 @@ def status():
             stage = f"联合检验与滞后定位 · 第 {joint + 1} / 5 段"
         else:
             stage = "构建网络与整理输出"
-        return dict(result, state="running", stage=stage, progress=(base + joint) * 9 + 3)
+        progress = (base + joint) * 9 + 3
+        if job.get("form", {}).get("intermediate"):
+            progress = max(1, progress // 4)
+            if link:
+                i, total = link["number"], link["count"]
+                stage = f'中间滞后 {i}/{total} · {link["target"]} · {stage}'
+                progress = 25 + int(74 * (i - 1 + (base + joint) / 10) / total)
+            result["directReady"] = (folder / "run.json").exists()
+        return dict(result, state="running", stage=stage, progress=progress)
     if "state" not in job:
         tmp = job.pop("tmp")
         log = (Path(tmp.name) / "run.log").read_text(encoding="utf8", errors="replace").strip()
@@ -269,7 +286,7 @@ def status():
         else:
             job["state"] = "failed"
             job["error"] = log.splitlines()[-1][:500] if log else f"分析进程已退出（{code}）"
-    return dict(result, state=job["state"], error=job.get("error"))
+    return dict(result, state=job["state"], error=job.get("error"), directReady=(folder / "run.json").exists())
 
 
 @app.post("/api/run")
@@ -284,6 +301,12 @@ def run():
         tmp = tempfile.TemporaryDirectory(prefix="temporal-")
         staging = Path(tmp.name)
         try:
+            if params.get("intermediate") and params.get("processReport"):
+                token = request.get_json()["process"]
+                owner, evidence = documents.get(token, (None, None))
+                if owner != request.get_json()["source"] or evidence is None:
+                    raise ValueError("工艺资料已过期，请重新导入。")
+                save_rules(evidence, staging / "rules.json")
             frame.to_parquet(staging / "input.parquet", index=True)
             dump(params, staging / "params.json")
             with (staging / "run.log").open("wb") as log:
@@ -300,6 +323,8 @@ def run():
         job["form"] = dict(source=options["source"], time=params["time"], target=params["target"],
                            columns=options["columns"], interval=params["interval"], maxlag=params["maxlag"],
                            until=params["until"], includeNamed=options.get("includeNamed") is True)
+        if params.get("intermediate"):
+            job["form"].update(intermediate=True, topN=params["topN"])
         if params.get("processReport"):
             job["form"].update(material=dict(params["processReport"]["files"], key=options["process"]),
                                overrides=options.get("overrides",{}))
@@ -352,7 +377,10 @@ def history():
 @app.get("/api/result/<uid>")
 def result(uid):
     folder = result_dir(uid)
-    return dict(id=uid, config=read_json(folder / "run.json"), **read_json(folder / "graph.json"))
+    data = dict(id=uid, config=read_json(folder / "run.json"), **read_json(folder / "graph.json"))
+    if data["config"].get("intermediate") and (folder / "intermediate.json").exists():
+        data["intermediate"] = read_json(folder / "intermediate.json")
+    return data
 
 
 def check_image(data, kind):

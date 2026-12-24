@@ -14,7 +14,7 @@ def train(staging, out):
             raise ValueError("训练数据与工艺筛选清单不一致。")
         print("工艺约束", len(report["kept"]), "个候选参与训练，排除", len(report["removed"]), flush=True)
     work = staging / "graph"
-    discover(data, params["maxlag"], work, graph_target=params["target"])
+    graph = discover(data, params["maxlag"], work, graph_target=params["target"])
     out.mkdir(parents=True, exist_ok=False)
     for name in ("graph.json", "edges.csv", "metadata.json"):
         copyfile(work / name, out / name)
@@ -24,6 +24,9 @@ def train(staging, out):
         dump(dict(meta, mode="process", processFile="process.json"), out / "metadata.json")
     dump(params, out / "run.tmp")
     (out / "run.tmp").replace(out / "run.json")
+    if params.get("intermediate"):
+        from console_links import build_links
+        build_links(staging, out, data, params, graph, discover)
 
 
 if __name__ == "__main__":
