@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>时序因果操作台</title>
+  <link rel="icon" href="/web/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/web/style.css">
+  <script src="/web/icons.js" defer></script>
+  <script src="/web/radial.js" defer></script>
+  <script src="/web/network.js" defer></script>
+  <script src="/web/process.js" defer></script>
+  <script src="/web/app.js" defer></script>
+</head>
+<body>
+<header class="mast">
+  <div class="brand"><img src="/web/mark.svg" alt="">时序因果操作台</div>
+  <nav>
+    <button class="active" id="work"><i data-icon="layout"></i>建图工作台</button>
+    <button id="history"><i data-icon="history"></i>历史记录</button>
+  </nav>
+  <div class="spacer"></div>
+  <span class="service"><b></b>本机运行</span>
+  <button id="help"><i data-icon="help"></i>使用说明</button>
+</header>
+<div class="workspace">
+  <aside id="side">
+    <div class="title-row"><h2><i data-icon="settings"></i>建图配置</h2>
+      <button id="reset" class="plain" title="恢复当前文件的默认参数"><i data-icon="reset"></i>重置</button>
+    </div>
+    <form id="form">
+      <fieldset id="config">
+        <section class="fields">
+          <div class="between"><h3>数据源</h3><button id="preview" type="button" class="link"><i data-icon="table"></i>预览数据</button></div>
+          <input type="file" id="upload" accept=".csv,.parquet,.pdf,.png,.jpg,.jpeg" multiple hidden>
+          <button class="file" id="choose" type="button" title="选择或拖入数据集，也可同时选入工艺 PDF 和 DCS 图">
+            <span class="file-icon"><i data-icon="sheet"></i></span>
+            <span class="file-info"><strong id="fname">读取中…</strong><small id="shape"></small></span>
+            <span class="link"><i data-icon="upload"></i>更换</span>
+          </button>
+          <div class="small between file-foot"><span>支持 CSV / Parquet</span><button type="button" id="use-demo" class="plain">载入示例</button></div>
+          <div id="materials">
+            <div class="between"><h3>工艺资料 <small>选填</small></h3><span id="mode" class="small">纯数据分析</span></div>
+            <input id="materialFiles" type="file" accept=".pdf,.png,.jpg,.jpeg" multiple hidden>
+            <button type="button" id="addDocs" class="link"><i data-icon="upload"></i>添加工艺 PDF 和 DCS 图</button>
+            <div id="docNames" class="small" hidden></div>
+            <div id="docStatus" role="status" class="small" hidden></div>
+            <div class="between" id="docTools" hidden>
+              <button type="button" class="link" id="reviewDocs">筛选明细</button>
+              <button type="button" class="plain" id="clearDocs">移除资料</button>
+            </div>
+          </div>
+          <label for="time">时间列</label>
+          <select id="time" required></select>
+          <div class="target-field">
+            <div class="between"><label for="target">目标变量 <em>必选</em></label><span id="targetState">单选</span></div>
+            <div class="target-control">
+              <i data-icon="fit"></i>
+              <input id="target" type="search" role="combobox" aria-label="目标变量" aria-expanded="false"
+                aria-controls="targetList" aria-autocomplete="list" placeholder="搜索或选择目标位号" required autocomplete="off">
+              <button id="targetToggle" type="button" aria-label="展开目标变量列表"><i data-icon="down"></i></button>
+            </div>
+            <div id="targetList" role="listbox" aria-label="目标位号" hidden></div>
+          </div>
+          <div class="between small" id="prep">
+            <span id="prepStatus" aria-live="polite">正在预处理…</span>
+            <button id="prepDetails" type="button" class="link" hidden>查看明细</button>
+          </div>
+          <div class="between"><label for="variables">候选影响变量 <span id="count"></span></label>
+            <button type="button" id="toggleAll" class="link"></button>
+          </div>
+          <div id="filters" hidden>
+            <input id="query" type="search" placeholder="搜索候选位号，多个用空格分隔" aria-label="搜索候选影响变量">
+            <div class="between small">
+              <button type="button" class="link" id="onlySelected">只看已选</button>
+              <button type="button" class="link" id="togglePage" hidden>全选本页</button>
+              <button type="button" class="plain" id="clearChoices">清空已选</button>
+            </div>
+          </div>
+          <div id="variables" class="variables" role="group" aria-label="选择候选影响变量"></div>
+          <div class="between small" id="varPage" hidden>
+            <button type="button" id="varPrev">上一页</button><span id="varInfo"></span>
+            <button type="button" id="varNext">下一页</button>
+          </div>
+          <div id="uploadError" role="alert" hidden></div>
+        </section>
+        <section class="fields params">
+          <h3>建图参数</h3>
+          <div class="between"><label for="interval">采样间隔</label><span id="inferred" class="small"></span></div>
+          <div class="input-group">
+            <input id="interval" type="number" min="0" step="any" required aria-label="采样间隔">
+            <select id="unit" aria-label="时间单位">
+              <option value="ms">毫秒</option><option value="s">秒</option><option value="min">分钟</option>
+              <option value="h">小时</option><option value="d">天</option>
+            </select>
+          </div>
+          <div class="between"><label for="maxlag">最大滞后（步）</label><span id="span" class="small"></span></div>
+          <div class="input-group stepper">
+            <button type="button" id="minus" aria-label="减少一步"><i data-icon="minus"></i></button>
+            <input type="number" min="1" step="1" id="maxlag" required>
+            <button type="button" id="plus" aria-label="增加一步"><i data-icon="plus"></i></button>
+          </div>
+          <div class="between"><label for="until">建图截止时间</label><button type="button" class="plain" id="entire">用至末行</button></div>
+          <input id="until" type="datetime-local" step="1">
+          <div id="check" class="check" role="status"></div>
+          <p id="wideNote" class="small" hidden>候选较多，训练时可能占用大量内存。</p>
+        </section>
+      </fieldset>
+      <div class="actions">
+        <button type="submit" class="primary" id="start" disabled><i data-icon="play"></i>开始建图</button>
+        <button type="button" class="danger" id="stop" hidden><i data-icon="stop"></i>停止建图</button>
+      </div>
+    </form>
+  </aside>
+  <main>
+    <section id="running" hidden aria-live="polite">
+      <div class="between"><strong id="runName"></strong><span id="elapsed"></span></div>
+      <button type="button" class="link" id="runningDocs" hidden>查看本次工艺筛选</button>
+      <div class="progress"><div id="bar"></div></div>
+      <div class="between"><span id="stage"></span><span>完成后自动更新图谱</span></div>
+    </section>
+    <section id="loaded" hidden>
+      <div class="row"><h1>数据已载入</h1><span class="success"><i data-icon="checkcircle"></i>等待建图</span></div>
+      <div class="meta" id="fileMeta"></div>
+      <div class="card">
+        <div class="graph-head"><h2><i data-icon="table"></i>数据预览</h2>
+          <div class="spacer"></div><button id="updatePreview" class="link">刷新预览</button>
+        </div>
+        <div id="selection"></div>
+        <div id="sample"></div>
+      </div>
+    </section>
+    <div id="report" hidden>
+      <div class="summary between">
+        <div>
+          <div class="row"><h1>因果网络分析</h1><span class="success"><i data-icon="checkcircle"></i>建图完成</span></div>
+          <div class="meta" id="meta"></div>
+        </div>
+        <div class="export">
+          <button id="download" class="primary" aria-expanded="false"><i data-icon="download"></i>导出图片<i data-icon="down"></i></button>
+          <div id="formats" hidden>
+            <button id="png"><i data-icon="image"></i>PNG 高清图片</button>
+            <button id="svg"><i data-icon="vector"></i>SVG 矢量图</button>
+          </div>
+        </div>
+      </div>
+      <section class="metrics" id="metrics"></section>
+      <section class="card" id="network">
+        <div class="graph-head">
+          <h2><i data-icon="network"></i>时序网络图</h2>
+          <div class="spacer"></div>
+          <label class="switch"><input type="checkbox" id="candidates"><span></span>显示候选</label>
+          <span id="graphTarget" hidden></span>
+          <select id="focus" aria-label="按目标变量查看入边"></select>
+          <button class="square" id="expand" title="全屏查看" aria-label="全屏查看"><i data-icon="expand"></i></button>
+        </div>
+        <div id="ringTools">
+          <select id="lagFocus" aria-label="按滞后时间高亮父节点" title="按滞后时间高亮父节点"></select>
+          <span>选择时间高亮对应节点，点击节点查看详情</span>
+        </div>
+        <div class="graph-body">
+          <div class="canvas">
+            <div id="plot"></div>
+            <div id="modes" class="segment">
+              <button data-mode="weight" class="selected">权重</button><button data-mode="lag">滞后</button>
+            </div>
+            <div class="zoom">
+              <button id="in" title="放大"><i data-icon="plus"></i></button>
+              <button id="out" title="缩小"><i data-icon="minus"></i></button>
+              <button id="fit" title="恢复初始布局"><i data-icon="fit"></i></button>
+            </div>
+            <div id="legend"></div>
+          </div>
+          <section id="detail"></section>
+        </div>
+      </section>
+      <section class="card edges">
+        <div class="graph-head">
+          <h2><i data-icon="table"></i>连边明细 <span id="total"></span></h2>
+          <div class="spacer"></div>
+          <div class="search"><i data-icon="search"></i><input type="search" id="search" placeholder="搜索变量" aria-label="搜索变量"></div>
+          <select id="status" aria-label="按状态筛选">
+            <option>通过</option><option>候选</option><option>未入图</option><option value="">全部状态</option>
+          </select>
+        </div>
+        <div class="scroll"><table><thead><tr><th>来源变量</th><th>目标变量</th><th>检验结果</th><th aria-sort="descending" title="按入边权重从大到小排列">权重 ↓</th><th>滞后（步）</th><th>状态</th></tr></thead>
+          <tbody id="rows"></tbody></table></div>
+        <div id="pager"></div>
+      </section>
+      <footer><i data-icon="info"></i>连边表示历史信息带来的预测增益，不能据此认定物理因果。滞后按采样步计算。</footer>
+    </div>
+  </main>
+</div>
+<dialog id="dialog">
+  <div class="graph-head"><h2 id="dialog-title"></h2><div class="spacer"></div><button class="square" id="close" aria-label="关闭"><i data-icon="close"></i></button></div>
+  <div id="content"></div>
+</dialog>
+<div id="toast" role="alert" hidden></div>
+</body>
+</html>

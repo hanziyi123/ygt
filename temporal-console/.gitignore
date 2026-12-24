@@ -1,0 +1,10 @@
+/.venv/
+/运行结果/
+/导出图片/
+/续算缓存/
+/uploads/
+/.env
+__pycache__/
+*.py[cod]
+*.log
+*.tmp

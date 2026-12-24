@@ -1,0 +1,20 @@
+{
+  "time": "clock",
+  "columns": [
+    "flow",
+    "feed",
+    "state",
+    "out"
+  ],
+  "interval": "30s",
+  "maxlag": 6,
+  "until": "",
+  "valid": 1994,
+  "rows": 2000,
+  "missing": 0,
+  "first": "2020-01-01 00:00:00",
+  "last": "2020-01-01 16:39:30",
+  "name": "demo.csv",
+  "created": "2026-12-23 14:04:27",
+  "source": "demo"
+}

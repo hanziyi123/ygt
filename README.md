@@ -1,5 +1,19 @@
 # 因果图流程化操作台
 
+## 时序因果建图操作台（8516）
+
+[时序因果建图操作台](temporal-console/README.md)支持 CSV 和 Parquet 数据。可以只用测量数据建图，也可以加入工艺 PDF 和 DCS 图作为约束。环绕图同时显示父节点、重要性和滞后时间，支持导出 PNG 和 SVG。
+
+在仓库根目录执行以下命令即可启动。子目录使用独立的 uv 环境和锁文件。
+
+```powershell
+cd temporal-console
+uv sync --locked
+uv run --locked python -X utf8 console_app.py --open
+```
+
+## 原有 Streamlit 操作台（8502）
+
 这是一个用于「原始数据 + 工艺资料 + 因果建模 + 工艺评审 + 模型导出」的通用操作台。  
 LIC1019B 只是内置示例项目，代码路径不绑定具体装置；任意装置可通过上传数据 + 角色/先验边表使用。
 

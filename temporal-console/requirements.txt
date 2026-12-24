@@ -1,0 +1,9 @@
+numpy
+pandas
+scipy
+torch
+pyarrow
+Flask>=3.0
+pdfplumber>=0.11
+Pillow>=10
+rapidocr_onnxruntime>=1.2.3

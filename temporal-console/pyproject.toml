@@ -1,0 +1,19 @@
+[project]
+name = "temporal-causal-console"
+version = "0.1.0"
+description = "时序因果建图操作台，支持纯数据分析和工艺约束分析"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "numpy==2.3.2",
+    "pandas==3.1.0",
+    "scipy==1.18.1",
+    "torch==2.14.1",
+    "pyarrow==26.0.1",
+    "Flask==3.1.2",
+    "pdfplumber==0.11.10",
+    "Pillow==13.0.0",
+    "rapidocr_onnxruntime==1.2.3",
+]
+
+[tool.uv]
+package = false
