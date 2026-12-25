@@ -1,10 +1,33 @@
 # 因果图流程化操作台
 
+仓库提供两个独立的本机应用。先按任务选择入口，再在对应目录安装依赖。
+
+| 任务 | 操作台 | 启动目录 | 默认端口 |
+| --- | --- | --- | --- |
+| 选定一个目标，查看父节点重要性、滞后时间及父节点间的关系，导出图片 | [时序因果建图操作台](temporal-console/README.md) | `temporal-console/` | 8516 |
+| 汇总多种算法的证据，进行工艺评审、版本锁定和模型配置导出 | [Streamlit 操作台](streamlit_app.py) | 仓库根目录 | 8502 |
+
+## 获取代码
+
+安装 Git 和 uv 后，任选一个来源克隆仓库。已有副本可跳过这一步，直接进入仓库根目录。
+
+**从 [CNB](https://cnb.cool/Simulation_AI_Team/cause_effect) 获取**
+
+```powershell
+git clone https://cnb.cool/Simulation_AI_Team/cause_effect.git
+cd cause_effect
+```
+
+**从 [GitHub](https://github.com/hanziyi123/ygt) 获取**
+
+```powershell
+git clone https://github.com/hanziyi123/ygt.git
+cd ygt
+```
+
 ## 时序因果建图操作台（8516）
 
-[时序因果建图操作台](temporal-console/README.md)支持 CSV 和 Parquet 数据。可以只用测量数据建图，也可以加入工艺 PDF 和 DCS 图作为约束。环绕图同时显示父节点、重要性和滞后时间，支持导出 PNG 和 SVG。
-
-在仓库根目录执行以下命令即可启动。子目录使用独立的 uv 环境和锁文件。
+从仓库根目录启动。该应用使用独立的 `pyproject.toml` 和 `uv.lock`，默认使用 Python 3.13。
 
 ```powershell
 cd temporal-console
@@ -12,31 +35,32 @@ uv sync --locked
 uv run --locked python -X utf8 console_app.py --open
 ```
 
-## 原有 Streamlit 操作台（8502）
+浏览器会打开[本机操作台](http://127.0.0.1:8516/)。首次使用可以直接查看内置示例。
 
-这是一个用于「原始数据 + 工艺资料 + 因果建模 + 工艺评审 + 模型导出」的通用操作台。  
-LIC1019B 只是内置示例项目，代码路径不绑定具体装置；任意装置可通过上传数据 + 角色/先验边表使用。
+1. **选择变量**。上传 CSV 或 Parquet，确认时间列，单选目标变量，再勾选候选影响变量。操作台自动筛选候选，支持关键词搜索和跨页全选。
+2. **选择分析方式**。只上传测量数据即可建图。如需工艺约束，再添加工艺 PDF 和 DCS 图，在「筛选明细」核对参与训练的变量。
+3. **建图和导出**。默认生成「环绕重要性图」。如需查看父节点之间的滞后关系，建图前勾选「中间滞后」。第二阶段默认取通过检验的前 **7** 个父节点，数量可调。切换到需要的视图后可导出 PNG 或 SVG。
 
-## 快速开始（uv）
+**前 N 名只控制第二阶段。** 第一阶段仍使用全部已选且合格的候选。若训练内存紧张，请先缩小候选范围。详见[操作台指南](temporal-console/README.md)和[使用说明](temporal-console/使用说明.md)。
 
-环境要求：**Python 3.10+**，**uv**（没有的话执行一次 `pip install uv` 即可）。
+## Streamlit 操作台（8502）
+
+该应用支持从原始数据、工艺资料到建模、评审和模型配置导出的完整流程。可加载内置 LIC1019B 示例，或为自己的装置上传数据、角色表和先验边表。
+
+### 快速开始
+
+使用 Python 3.10 或更高版本。从仓库根目录执行以下命令。如果当前位于 `temporal-console/`，先执行 `cd ..`。
 
 ```powershell
-# 一键按锁文件精确安装依赖（uv.lock，117 个包，跨机器版本完全一致）
-uv sync
-
-# 启动（也可双击 start_demo.bat）
-.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
+uv sync --locked
+uv run --locked python -m streamlit run streamlit_app.py --server.port 8502 --server.address 127.0.0.1 --server.headless true
 ```
 
-打开 `http://127.0.0.1:8502`；关闭 `causalflow-server` 窗口即可停止服务。
-
-> uv 替代 pip 的原因：并行下载 + 全局缓存 + 毫秒级依赖解析，同样一套依赖（含 torch）pip 通常要十几分钟，uv 约 1~2 分钟。
-> 兼容旧方式：`uv pip install -r requirements.txt -p .venv`（不读锁文件，按版本范围解析）。
+打开 [Streamlit 操作台](http://127.0.0.1:8502/)。按 Ctrl+C 可停止服务。Windows 用户完成首次依赖安装后，也可双击 `start_demo.bat` 启动。
 
 局域网访问改成 `--server.address 0.0.0.0`，其他人访问 `http://你的局域网IP:8502`，需要本机常开并放行防火墙端口。
 
-## 当前流程
+### Streamlit 工作流程
 
 ```text
 ① 数据准备
@@ -53,7 +77,7 @@ uv sync
 
 ③ 因果图构建
    设置重采样、最大滞后、高通、折数、seed
-   选择方法：线性 Granger / 神经 Granger / 两法证据
+   勾选线性 Granger、神经 Granger 或 PCMCI，支持多选
    v2 工艺约束不占方法位：角色/禁止边/先验无证据，作为候选层过滤器生效
    真正执行算法，生成证据长表和候选边表
 
@@ -77,12 +101,15 @@ uv sync
    反馈只作为下一轮评审输入，不自动改图
 ```
 
-## 目录结构
+### 目录结构
 
 ```text
 cause_effect/
+├── temporal-console/       # 独立的时序因果建图操作台（8516），内含自己的 uv.lock
 ├── streamlit_app.py        # 操作台（调用 engine.py）
-├── engine.py               # 两法证据引擎：数据准备 / 线性 / 神经 / v2 过滤 / 校验 / 导出
+├── engine.py               # 数据准备、线性与神经 Granger、工艺过滤、校验和导出
+├── methods_pcmci.py        # PCMCI 证据计算
+├── graph_viz.py            # Streamlit 图谱可视化
 ├── causalflow.py           # CLI 版流程（读已有 v2 边表，作为兼容入口）
 ├── draw_graph.py           # 旧图绘制脚本（未被 UI 调用）
 ├── app.html                # 静态演示页（未被 UI 调用）
@@ -100,13 +127,13 @@ cause_effect/
 └── runs/                   # 旧版输出目录（新版本输出到 数据储存）
 ```
 
-## 算法与旧脚本的关系
+### 算法与旧脚本的关系
 
 - `engine.py` 把原 `因果方法_分析/` 与 `因果图核对/v2/` 里的线性 Granger、神经 MLP、v2 工艺约束逻辑，重构成通用接口；不再依赖 `H_v4.npz` 或 LIC1019B 列名。
 - 旧脚本继续保留，作为回归基线：同一数据口径下，新引擎的 ΔR²/ΔMSE 应与 `边表_v2.csv`、`线性ΔR2_v2.csv`、`神经Granger_v2.csv` 在容差内一致。
 - 当前 UI 已真实执行算法；`causalflow.py` 仍只读已有边表，属于兼容/演示入口。
 
-## 输出位置
+### 输出位置
 
 每次锁定因果图版本后，所有文件统一放到：
 
@@ -118,15 +145,15 @@ D:\加氢裂化\数据储存\YYYY-MM-DD\
 同一天第二次及以后锁定会生成 `YYYY-MM-DD_2`、`YYYY-MM-DD_3`，不覆盖当天更早的结果。  
 每个目录包含 `graph.png`、`causal_graph.json`、`parents.csv`、`model_inputs.json`、`edges.csv`、`edges_confirmed.csv`、`manifest.json`，有训练反馈时还会有 `feedback/`。
 
-## 注意
+### 注意
 
-- 神经 Granger 依赖 PyTorch；未安装时 UI 会提示，不影响线性/两法（线性部分）。
+- 神经 Granger 依赖 PyTorch，PCMCI 依赖 Tigramite。两项依赖都已列入根目录的 `pyproject.toml`。
 - 图版本锁定后只读；重新评审需从当前版本新建 draft。
 - 下游/控制边可进入 `model_inputs.json` 的 `predictive_features`，但不会进入 `parents.csv` 的 `causal_parent`。
 - 页面表格为中文预览；下载的 CSV 保留英文字段名，供模型/脚本直接读取。
 - `专家覆盖` 状态等价于人工确认，参与校验与导出。
 
-## 给大模型的配置
+### 给大模型的配置
 
 锁定后除 `parents.csv` / `model_inputs.json` 外，还会生成 `model_ready.json`：
 
