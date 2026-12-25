@@ -68,7 +68,8 @@ class Network {
     this.edges = ranked.map((e,i) => ({
       ...e, i, from:this.names.indexOf(e.source), to:this.names.indexOf(e.target)
     }));
-    const short = this.names.map(n => n.replace(/^\d+_/,"").replace(/\.PV$/i,""));
+    // Shorten only the numeric prefix. Keep the source tag's entire suffix and case.
+    const short = this.names.map(n => n.replace(/^\d+_/,""));
     this.short = new Set(short).size === this.names.length && short.every(Boolean) ? short : this.names;
     $("focus").innerHTML = '<option value="-1">全部变量</option>' +
       this.names.map((n,i) => `<option value="${i}">${esc(n)}</option>`).join("");
@@ -287,10 +288,10 @@ class Network {
 
   node(i,p) {
     const k=this.palette.get(i), r=this.r, c=swatches[k][1];
-    let name=this.short[i];
-    const size=this.points.size>=6?12:15;
-    const limit = Math.max(9,Math.floor(Math.min(p.x,this.viewW-p.x)*2/(size*.68))-1);
-    if (name.length>limit) name=name.slice(0,limit-1)+"…";
+    const name=this.short[i];
+    const width=Math.max(1,2*Math.min(p.x,this.viewW-p.x)-8);
+    const units=Array.from(name).reduce((n,ch)=>n+(ch.charCodeAt(0)>127?1.02:.68),0);
+    const size=Math.min(this.points.size>=6?12:15,width/Math.max(1,units));
     return `<g data-node="${i}" transform="translate(${p.x} ${p.y})">
       <title>${esc(this.names[i])}</title>
       <circle r="${r+9}" fill="${c}" fill-opacity=".075"/>
